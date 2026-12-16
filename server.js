@@ -4,7 +4,7 @@ const path = require('path');
 
 const app = express();
 
-app.use('/chart', createProxyMiddleware({
+const dmProxy = createProxyMiddleware({
   target: 'https://dmcharts.com',
   changeOrigin: true,
   cookieDomainRewrite: "",
@@ -13,17 +13,16 @@ app.use('/chart', createProxyMiddleware({
   onProxyRes: function (proxyRes) {
     delete proxyRes.headers['x-frame-options'];
     delete proxyRes.headers['content-security-policy'];
-    if (proxyRes.headers['location']) {
-      delete proxyRes.headers['location'];
-    }
   }
-}));
+});
 
-app.use(express.static(__dirname));
-
-app.get('*', (req, res) => {
+app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
+app.use('/chart', dmProxy);
+app.use('/', dmProxy);
+
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log('Sunucu calisiyor'));
+
