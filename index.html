@@ -7,8 +7,17 @@
   var s = document.createElement("script");
   s.setAttribute("data-clerk-publishable-key", "pk_test_aHVtYmxlLXNhbG1vbi0xODc4LmNsZXJrLmFjY291bnRzLmRldiQ");
   s.crossOrigin = "anonymous";
-  s.async = true;
   s.src = p.join("");
+  s.onload = async function () {
+    await window.Clerk.load();
+    var appShell = document.getElementById("app-shell");
+    if (!window.Clerk.user) {
+      if (appShell) appShell.classList.add("hidden");
+      window.Clerk.openSignIn({ redirectUrl: window.location.href });
+    } else {
+      if (appShell) appShell.classList.remove("hidden");
+    }
+  };
   document.head.appendChild(s);
 </script>
   <script>
