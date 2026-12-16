@@ -1,0 +1,2477 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <script
+    id="clerk-js-sdk"
+    async
+    crossorigin="anonymous"
+    data-clerk-publishable-key="pk_test_aHVtYmxlLXNhbG1vbi0xODc4LmNsZXJrLmFjY291bnRzLmRldiQ"
+    src="https://humble-salmon-1878.clerk.accounts.dev/npm/@clerk/clerk-js@latest/dist/clerk.browser.js"
+    type="text/javascript"
+  ></script>
+  <script>
+    function getValidHttpRedirectUrl() {
+      try {
+        if (
+          window.location &&
+          (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+          window.location.origin &&
+          window.location.origin !== "null"
+        ) {
+          const parsed = new URL(window.location.href);
+          return parsed.origin + parsed.pathname;
+        }
+      } catch (e) {}
+      return null;
+    }
+
+    function activateFallbackSession() {
+      document.body.style.display = "block";
+      if (typeof initClerkSession === "function") {
+        initClerkSession({
+          id: "preview_trader",
+          username: "trader",
+          firstName: "Trader",
+          isFallback: true
+        });
+      }
+    }
+
+    function waitForClerkSdk(timeoutMs = 5000) {
+      return new Promise((resolve) => {
+        if (window.Clerk) return resolve(window.Clerk);
+        const sdkEl = document.getElementById("clerk-js-sdk");
+        let settled = false;
+        const done = (instance) => {
+          if (settled) return;
+          settled = true;
+          clearInterval(pollTimer);
+          clearTimeout(timeoutTimer);
+          resolve(instance || null);
+        };
+        if (sdkEl) {
+          sdkEl.addEventListener("load", () => done(window.Clerk), { once: true });
+          sdkEl.addEventListener("error", () => done(null), { once: true });
+        }
+        const pollTimer = setInterval(() => {
+          if (window.Clerk) done(window.Clerk);
+        }, 100);
+        const timeoutTimer = setTimeout(() => done(window.Clerk || null), timeoutMs);
+      });
+    }
+
+    window.addEventListener("load", async function () {
+      const redirectUrl = getValidHttpRedirectUrl();
+
+      // Önizleme (blob: / about:srcdoc / null origin) ortamında Clerk SignIn URL kurucusu hata vermesin
+      if (!redirectUrl) {
+        activateFallbackSession();
+        return;
+      }
+
+      const clerk = await waitForClerkSdk(5000);
+      if (clerk) {
+        try {
+          await clerk.load();
+          if (typeof clerk.addListener === "function") {
+            clerk.addListener(({ user }) => {
+              if (user) {
+                document.body.style.display = "block";
+                if (typeof initClerkSession === "function") {
+                  initClerkSession(user);
+                }
+              }
+            });
+          }
+          if (!clerk.user) {
+            document.body.style.display = "none";
+            clerk.openSignIn({ redirectUrl });
+          } else {
+            document.body.style.display = "block";
+            if (typeof initClerkSession === "function") {
+              initClerkSession(clerk.user);
+            }
+          }
+          return;
+        } catch (err) {
+          console.warn("Clerk SDK başlatılamadı, yerel oturuma geçiliyor:", err);
+        }
+      }
+
+      activateFallbackSession();
+    });
+  </script>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>Chawies Screener — Live Multi-Market Terminal & DM Charts</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    html, body {
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      background-color: #f8fafc;
+      color: #0f172a;
+      font-family: 'Inter', sans-serif;
+    }
+    .tabular-nums {
+      font-variant-numeric: tabular-nums;
+    }
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f5f9;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+    @keyframes tickUpFlash {
+      0% { background-color: rgba(22, 163, 74, 0.25); }
+      100% { background-color: transparent; }
+    }
+    @keyframes tickDownFlash {
+      0% { background-color: rgba(220, 38, 38, 0.25); }
+      100% { background-color: transparent; }
+    }
+    .flash-up {
+      animation: tickUpFlash 0.6s ease-out;
+    }
+    .flash-down {
+      animation: tickDownFlash 0.6s ease-out;
+    }
+
+    /* Desktop & Tablet Split Layout (>= 900px): %25 Left Vertical Screener | %75 Right DM Charts */
+    @media (min-width: 900px) {
+      body.app-active {
+        height: 100dvh;
+        overflow: hidden;
+      }
+      #split-workspace {
+        display: flex;
+        flex-direction: row;
+        flex: 1 1 0%;
+        min-height: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      #left-screener-pane {
+        width: 25%;
+        min-width: 315px;
+        max-width: 430px;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      #right-dmcharts-pane {
+        flex: 1 1 0%;
+        min-width: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+    }
+
+    /* Mobile Layout (< 900px): Stacked Vertically */
+    @media (max-width: 899px) {
+      #split-workspace {
+        display: flex;
+        flex-direction: column;
+      }
+      #left-screener-pane {
+        width: 100%;
+        height: 52dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      #right-dmcharts-pane {
+        width: 100%;
+        height: 75dvh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+    }
+  </style>
+</head>
+<body class="bg-[#f8fafc] text-[#0f172a] antialiased">
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 pointer-events-none"></div>
+
+  <!-- ======================================================================= -->
+  <!-- MODAL: ? NASIL ÇALIŞIR (CHAWIES SCREENER EVC REHBERİ)                   -->
+  <!-- ======================================================================= -->
+  <div id="guide-modal" class="hidden fixed inset-0 z-[80] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4" onclick="if(event.target===this) toggleGuideModal(false)">
+    <div class="bg-white rounded-2xl border border-[#e2e8f0] max-w-2xl w-full max-h-[88vh] overflow-y-auto shadow-2xl">
+      <div class="px-5 py-4 border-b border-[#e2e8f0] flex items-center justify-between sticky top-0 bg-white z-10">
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 rounded bg-[#0f172a] text-white font-mono text-[11px] font-bold">CS EVC REHBERİ</span>
+          <h2 class="font-bold text-base text-[#0f172a]">Chawies Screener & DM Charts Çalışma Rehberi</h2>
+        </div>
+        <button onclick="toggleGuideModal(false)" class="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 font-bold cursor-pointer">✕</button>
+      </div>
+
+      <div class="p-5 flex flex-col gap-4 text-xs leading-relaxed text-slate-700">
+        <div class="p-3.5 rounded-xl bg-slate-50 border border-[#e2e8f0]">
+          <div class="font-bold text-[#0f172a] text-sm mb-1">1. Hızlı Paralel Veri Motoru & Canlı WebSocket Akışı</div>
+          <ul class="list-disc pl-4 mt-1.5 space-y-1">
+            <li><b>0ms Sekme Önbelleği (MARKET_CACHE):</b> <code>CRYPTO</code>, <code>TOKENİZE HİSSE</code>, <code>CFD</code> ve <code>STOCKS</code> sekmeleri hafızada tutulur; geçişlerde sıfırdan bekleme olmaz.</li>
+            <li><b>15'erli Paralel Tarama:</b> Mum verileri 15'erli paralel paketler ve 3 saniyelik zaman aşımı korumasıyla çekilir; %99 takılma yaşanmaz.</li>
+            <li><b>Canlı WS + 15sn Sessiz Güncelleme:</b> OKX WebSocket v5 anlık tick akışına ek olarak her 15 saniyede bir arka planda sessiz fiyat tazelemesi çalışır.</li>
+          </ul>
+        </div>
+
+        <div class="p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
+          <div class="font-bold text-[#0f172a] text-sm mb-1">2. EVC Eleme Hunisi (S01 – S04)</div>
+          <div class="space-y-2 mt-1.5">
+            <div>
+              <span class="px-1.5 py-0.5 rounded bg-[#0f172a] text-white font-mono text-[10px] font-bold">ADIM 1</span>
+              <b class="text-[#0f172a] ml-1">30C ABS [6H]:</b> Son 30 adet 6H mumunda yüksek yüzdeli hareket etmiş aktif piyasaları bul.
+            </div>
+            <div>
+              <span class="px-1.5 py-0.5 rounded bg-[#16a34a] text-white font-mono text-[10px] font-bold">ADIM 2</span>
+              <b class="text-[#0f172a] ml-1">S01 & S02:</b> <code>S01 · ONE-SIDED</code> ile 60H ve 6H ortalamaları hizalı trendleri; <code>S02 · COIL</code> ile kırılıma hazırlanan sıkışmaları ayır.
+            </div>
+            <div>
+              <span class="px-1.5 py-0.5 rounded bg-amber-600 text-white font-mono text-[10px] font-bold">ADIM 3</span>
+              <b class="text-[#0f172a] ml-1">DM Charts Senkronizasyonu:</b> Sol tablodan herhangi bir sembole tıkladığında sağdaki %75'lik geniş DM Charts alanı (ve açıksa sabit pencere) otomatik olarak o pariteye geçer.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="px-5 py-3 border-t border-[#e2e8f0] bg-[#f8fafc] flex justify-end">
+        <button onclick="toggleGuideModal(false)" class="px-4 py-1.5 rounded-lg bg-[#0f172a] text-white text-xs font-bold cursor-pointer">Terminale Dön</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================= -->
+  <!-- MAIN APPLICATION SHELL (HIDDEN UNTIL AUTHENTICATED)                     -->
+  <!-- ======================================================================= -->
+  <div id="app-shell" class="hidden flex flex-col w-full h-full">
+
+    <!-- ===================================================================== -->
+    <!-- 1. COMPACT TOP HEADER BAR                                             -->
+    <!-- ===================================================================== -->
+    <header id="app-header" class="shrink-0 z-30 bg-white border-b border-[#e2e8f0]">
+      <div class="w-full px-2.5 sm:px-3.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+        
+        <!-- Left: CS Logo + Brand + Market Universe Tabs + Status Badges -->
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- CHAWIES SCREENER + CS LOGO -->
+          <div class="flex items-center gap-2 pr-1">
+            <div class="w-7 h-7 rounded-lg bg-[#0f172a] text-white flex items-center justify-center font-mono font-black text-xs tracking-tighter shadow-2xs relative overflow-hidden">
+              <span>CS</span>
+              <span class="absolute bottom-0 inset-x-0 h-[2.5px] bg-[#16a34a]"></span>
+            </div>
+            <div class="flex items-center gap-1 font-black tracking-tight text-xs sm:text-sm text-[#0f172a]">
+              <span>CHAWIES</span>
+              <span class="text-[#16a34a]">SCREENER</span>
+            </div>
+          </div>
+
+          <!-- 4 Real-Time Market Universe Tabs -->
+          <nav class="flex items-center gap-0.5 bg-slate-100 p-0.5 rounded-lg border border-[#e2e8f0]">
+            <button id="univ-btn-CRYPTO" onclick="switchUniverse('CRYPTO')" class="px-2 py-1 rounded-md text-[11px] font-bold transition-all bg-[#0f172a] text-white shadow-2xs cursor-pointer">
+              CRYPTO
+            </button>
+            <button id="univ-btn-TOKEN" onclick="switchUniverse('TOKEN')" class="px-2 py-1 rounded-md text-[11px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer">
+              TOKENİZE
+            </button>
+            <button id="univ-btn-CFD" onclick="switchUniverse('CFD')" class="px-2 py-1 rounded-md text-[11px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer">
+              CFD / FX
+            </button>
+            <button id="univ-btn-STOCKS" onclick="switchUniverse('STOCKS')" class="px-2 py-1 rounded-md text-[11px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer">
+              STOCKS
+            </button>
+          </nav>
+
+          <!-- Feed & WS Live Pills -->
+          <div id="feed-badge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+            <span id="feed-dot" class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>
+            <span id="feed-text">HAZIR</span>
+          </div>
+
+          <button id="ws-badge" onclick="toggleWebSocket()" title="Canlı WebSocket akışını aç/kapat" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-slate-100 text-slate-600 border border-slate-200 hover:border-slate-400 transition-colors cursor-pointer">
+            <span id="ws-dot" class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+            <span id="ws-text">WS: HAZIR</span>
+          </button>
+        </div>
+
+        <!-- Right: EVC Profile, + Add Symbol, DM Window Sync, Refresh, User Profile & Logout -->
+        <div class="flex flex-wrap items-center gap-1.5">
+          <!-- EVC Preset Selector -->
+          <div class="hidden xl:inline-flex items-center rounded-lg bg-slate-100 p-0.5 border border-[#e2e8f0]">
+            <button id="evc-btn-60H" onclick="setEvcProfile('60H')" class="px-1.5 py-1 rounded-md text-[10px] font-mono font-bold transition-all bg-white text-[#0f172a] shadow-2xs cursor-pointer">
+              1H·6H·60H
+            </button>
+            <button id="evc-btn-12H" onclick="setEvcProfile('12H')" class="px-1.5 py-1 rounded-md text-[10px] font-mono font-semibold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer">
+              15m·1H·12H
+            </button>
+            <button id="evc-btn-1W" onclick="setEvcProfile('1W')" class="px-1.5 py-1 rounded-md text-[10px] font-mono font-semibold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer">
+              4H·1D·1W
+            </button>
+          </div>
+
+          <!-- + ADD SYMBOL Input -->
+          <form onsubmit="handleAddCustomSymbol(event)" class="flex items-center gap-1">
+            <input id="custom-symbol-input" type="text" placeholder="HYPE-USDT / XAUUSD" class="w-28 sm:w-36 px-2 py-1 text-[10px] font-mono bg-[#f8fafc] border border-[#e2e8f0] rounded-lg focus:outline-none focus:border-slate-400 uppercase" />
+            <button type="submit" class="px-2 py-1 rounded-lg bg-white hover:bg-slate-50 border border-[#e2e8f0] text-[10px] font-bold text-[#0f172a] whitespace-nowrap cursor-pointer">
+              + ADD
+            </button>
+          </form>
+
+          <!-- DM Fixed Window Sync & Copy -->
+          <button onclick="openFixedDmWindow()" title="Sabit DM Charts Penceresinde Aç / Senkronize Et" class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer">
+            DM Pencere ↗
+          </button>
+          <button onclick="copySelectedDmSymbol()" title="Aktif DM Sembolünü Kopyala" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-[#e2e8f0] text-[#0f172a] text-[10px] font-mono font-bold transition-colors whitespace-nowrap cursor-pointer">
+            Kopyala
+          </button>
+
+          <!-- REFRESH -->
+          <button onclick="loadActiveUniverse(true)" title="Verileri Yenile" class="px-2 py-1 rounded-lg bg-[#0f172a] hover:bg-slate-800 text-white text-[10px] font-bold transition-colors flex items-center gap-1 cursor-pointer">
+            <svg id="refresh-spinner" class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+            </svg>
+            <span class="hidden sm:inline">REFRESH</span>
+          </button>
+
+          <!-- ? REHBER -->
+          <button onclick="toggleGuideModal(true)" title="Nasıl Çalışır" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#16a34a] border border-emerald-200 text-[10px] font-bold transition-colors cursor-pointer">
+            ?
+          </button>
+
+          <!-- ACTIVE USER PROFILE (@kullaniciadi) & ÇIKIŞ YAP -->
+          <div class="flex items-center gap-1.5 pl-1.5 border-l border-[#e2e8f0]">
+            <div id="user-profile-pill" class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-mono font-bold">
+              <span id="user-avatar-char" class="w-4 h-4 rounded bg-emerald-500 text-slate-950 flex items-center justify-center font-black text-[9px]">U</span>
+              <span id="user-display-handle">@kullanici</span>
+            </div>
+            <button onclick="handleAuthLogout()" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-[#dc2626] text-[#dc2626] hover:text-white border border-rose-200 hover:border-[#dc2626] text-[10px] font-bold transition-colors whitespace-nowrap cursor-pointer">
+              Çıkış Yap
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Thin Progress Bar -->
+      <div id="progress-wrapper" class="hidden bg-slate-50 border-t border-[#e2e8f0] px-3 py-1">
+        <div class="flex items-center gap-2">
+          <span id="progress-label" class="text-[10px] font-mono font-semibold text-slate-700 whitespace-nowrap">Taranıyor...</span>
+          <div class="flex-1 h-1 bg-slate-200 rounded-full overflow-hidden">
+            <div id="progress-bar" class="h-full bg-[#16a34a] transition-all duration-150" style="width: 5%"></div>
+          </div>
+          <span id="progress-pct" class="text-[10px] font-mono font-bold text-[#0f172a] tabular-nums">5%</span>
+        </div>
+      </div>
+
+      <!-- Error Banner -->
+      <div id="error-banner" class="hidden bg-rose-50 border-t border-rose-200 px-3 py-1.5">
+        <div class="flex items-center justify-between gap-2 text-xs text-rose-900">
+          <div class="flex items-center gap-2">
+            <span class="px-1.5 py-0.5 rounded bg-[#dc2626] text-white font-mono font-bold text-[9px]">AKIŞ HATASI</span>
+            <span id="error-banner-msg" class="text-[11px] font-medium">API erişim hatası.</span>
+          </div>
+          <button onclick="loadActiveUniverse(true)" class="px-2.5 py-0.5 rounded bg-[#dc2626] text-white text-[10px] font-bold cursor-pointer">Tekrar Dene</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ===================================================================== -->
+    <!-- 2. SPLIT WORKSPACE: %25 LEFT VERTICAL SCREENER | %75 RIGHT DM CHARTS  -->
+    <!-- ===================================================================== -->
+    <main id="split-workspace">
+
+      <!-- =================================================================== -->
+      <!-- LEFT %25: COMPACT VERTICAL SCREENER PANEL                           -->
+      <!-- =================================================================== -->
+      <section id="left-screener-pane" class="bg-white border-r border-[#e2e8f0] relative">
+
+        <!-- Row 1: LONG / SHORT + S01-S04 Cycle Pills -->
+        <div class="shrink-0 px-2.5 pt-2 pb-1.5 bg-[#f8fafc] border-b border-[#e2e8f0] flex flex-col gap-1.5">
+          <div class="flex items-center gap-1">
+            <!-- Symmetric LONG / SHORT -->
+            <div class="grid grid-cols-2 gap-0.5 bg-slate-200/80 p-0.5 rounded-lg shrink-0">
+              <button id="dir-btn-LONG" onclick="setDirection('LONG')" class="px-2 py-1 rounded-md text-[10px] font-bold transition-all bg-[#16a34a] text-white cursor-pointer">
+                ▲ LONG
+              </button>
+              <button id="dir-btn-SHORT" onclick="setDirection('SHORT')" class="px-2 py-1 rounded-md text-[10px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer">
+                ▼ SHORT
+              </button>
+            </div>
+
+            <!-- Compact S01-S04 Presets -->
+            <div class="flex-1 flex items-center gap-1 overflow-x-auto no-scrollbar">
+              <button id="preset-ALL" onclick="selectPreset('ALL')" class="preset-btn px-2 py-1 rounded-md border text-[10px] font-bold whitespace-nowrap bg-[#0f172a] text-white border-[#0f172a] cursor-pointer">
+                ALL <span id="count-ALL" class="font-mono opacity-80">0</span>
+              </button>
+              <button id="preset-S01" onclick="selectPreset('S01')" title="S01 · One-Sided (Stage 2)" class="preset-btn px-2 py-1 rounded-md border border-[#e2e8f0] bg-white text-[#0f172a] text-[10px] font-bold whitespace-nowrap cursor-pointer">
+                S01 <span id="count-S01" class="font-mono text-[#16a34a]">0</span>
+              </button>
+              <button id="preset-S02" onclick="selectPreset('S02')" title="S02 · Acc / Re-Acc Coil (Stage 1)" class="preset-btn px-2 py-1 rounded-md border border-[#e2e8f0] bg-white text-[#0f172a] text-[10px] font-bold whitespace-nowrap cursor-pointer">
+                S02 <span id="count-S02" class="font-mono text-amber-600">0</span>
+              </button>
+              <button id="preset-S03" onclick="selectPreset('S03')" title="S03 · Extended (MMB3+)" class="preset-btn px-2 py-1 rounded-md border border-[#e2e8f0] bg-white text-[#0f172a] text-[10px] font-bold whitespace-nowrap cursor-pointer">
+                S03 <span id="count-S03" class="font-mono text-blue-600">0</span>
+              </button>
+              <button id="preset-S04" onclick="selectPreset('S04')" title="S04 · Non-Sided Chop" class="preset-btn px-2 py-1 rounded-md border border-[#e2e8f0] bg-white text-[#0f172a] text-[10px] font-bold whitespace-nowrap cursor-pointer">
+                S04 <span id="count-S04" class="font-mono text-[#dc2626]">0</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Row 2: Subfilter Pills + Tool Popover Buttons -->
+          <div class="flex items-center justify-between gap-1 flex-wrap">
+            <div id="subfilter-pills" class="flex items-center gap-1 flex-wrap"></div>
+
+            <div class="flex items-center gap-1">
+              <button id="autosort-btn" onclick="toggleAutoSort()" title="Canlı WS verisiyle otomatik sırala" class="px-1.5 py-0.5 rounded border border-[#e2e8f0] bg-white text-[9px] font-mono font-bold text-slate-600 cursor-pointer">
+                AUTO: OFF
+              </button>
+              <button id="btn-toggle-wl" onclick="toggleLeftPopover('watchlist-popover')" class="px-1.5 py-0.5 rounded border border-[#e2e8f0] bg-white hover:bg-slate-100 text-[9px] font-mono font-bold text-[#0f172a] cursor-pointer">
+                R/W/T (<span id="wl-count-badge">0</span>)
+              </button>
+              <button id="btn-toggle-filters" onclick="toggleLeftPopover('filters-popover')" class="px-1.5 py-0.5 rounded border border-[#e2e8f0] bg-white hover:bg-slate-100 text-[9px] font-mono font-bold text-[#0f172a] cursor-pointer">
+                ⚙ FİLTRE
+              </button>
+              <button id="btn-toggle-evc" onclick="toggleLeftPopover('evc-popover')" class="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[9px] font-mono font-bold text-[#16a34a] cursor-pointer">
+                EVC PLAN
+              </button>
+            </div>
+          </div>
+
+          <!-- Row 3: Search Input + Counter -->
+          <div class="flex items-center gap-1.5">
+            <div class="relative flex-1">
+              <input id="ticker-search" type="text" oninput="renderScreener()" placeholder="Sembol ara (BTC, XAU, NVDA)..." class="w-full pl-6 pr-2 py-1 text-[11px] bg-white border border-[#e2e8f0] rounded-lg focus:outline-none focus:border-slate-400" />
+              <svg class="w-3 h-3 text-slate-400 absolute left-2 top-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+              </svg>
+            </div>
+            <span id="row-counter" class="px-2 py-1 rounded-md bg-[#0f172a] text-white font-mono text-[10px] font-bold tabular-nums whitespace-nowrap">
+              0 / 0
+            </span>
+          </div>
+        </div>
+
+        <!-- POPOVER 1: R / W / T WATCHLIST MANAGER -->
+        <div id="watchlist-popover" class="hidden shrink-0 bg-slate-50 border-b border-[#e2e8f0] p-2.5 max-h-48 overflow-y-auto">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">KİŞİSEL WATCHLIST (R / W / T)</span>
+            <div class="flex items-center gap-1.5">
+              <button onclick="exportWatchlist()" class="px-2 py-0.5 rounded bg-[#0f172a] text-white font-mono text-[9px] font-bold cursor-pointer">EXPORT TV</button>
+              <button onclick="toggleLeftPopover('watchlist-popover')" class="text-slate-400 hover:text-slate-700 font-bold text-xs cursor-pointer">✕</button>
+            </div>
+          </div>
+          <div id="sidebar-watchlist" class="flex flex-col gap-1 text-xs"></div>
+        </div>
+
+        <!-- POPOVER 2: DJ BOOTH MODULAR AND FILTERS -->
+        <div id="filters-popover" class="hidden shrink-0 bg-slate-50 border-b border-[#e2e8f0] p-2.5 max-h-64 overflow-y-auto">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-[#0f172a]">DJ BOOTH PARAMETRE FİLTRELERİ</span>
+            <div class="flex items-center gap-1">
+              <button onclick="enableExtraFilter('max50Cross')" class="px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-[9px] font-bold cursor-pointer">+50X</button>
+              <button onclick="enableExtraFilter('min2cAbs')" class="px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-[9px] font-bold cursor-pointer">+2C%</button>
+              <button onclick="enableExtraFilter('emaAlignment')" class="px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-[9px] font-bold cursor-pointer">+EMA</button>
+              <button onclick="resetAllFilters()" class="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[9px] font-bold cursor-pointer">Sıfırla</button>
+              <button onclick="toggleLeftPopover('filters-popover')" class="text-slate-400 hover:text-slate-700 font-bold text-xs ml-1 cursor-pointer">✕</button>
+            </div>
+          </div>
+          <div id="parameter-deck" class="grid grid-cols-1 gap-2"></div>
+        </div>
+
+        <!-- POPOVER 3: EVC DIAGNOSTIC PLAN -->
+        <div id="evc-popover" class="hidden shrink-0 bg-slate-50 border-b border-[#e2e8f0] p-2.5 max-h-64 overflow-y-auto">
+          <div class="flex items-center justify-between mb-1.5">
+            <span id="drawer-symbol" class="font-mono font-bold text-xs text-[#0f172a]">—</span>
+            <div class="flex items-center gap-1.5">
+              <a id="drawer-tv-link" href="https://www.tradingview.com/chart/" target="_blank" rel="noopener noreferrer" class="px-1.5 py-0.5 rounded bg-[#16a34a] text-white text-[9px] font-bold">TV ↗</a>
+              <button onclick="toggleLeftPopover('evc-popover')" class="text-slate-400 hover:text-slate-700 font-bold text-xs cursor-pointer">✕</button>
+            </div>
+          </div>
+          <div id="drawer-body" class="flex flex-col gap-2 text-[11px]"></div>
+        </div>
+
+        <!-- VERTICAL SCREENER TABLE (FILLS REMAINING LEFT PANEL HEIGHT) -->
+        <div id="screener-table-scroll" class="flex-1 min-h-0 overflow-auto">
+          <table class="w-full text-left border-collapse">
+            <thead class="sticky top-0 z-10 bg-white border-b border-[#e2e8f0] text-[9px] font-bold uppercase tracking-wider text-slate-500 select-none">
+              <tr>
+                <th class="py-2 px-2 sticky left-0 bg-white z-20">SYMBOL</th>
+                <th class="py-2 px-1.5 cursor-pointer hover:text-[#0f172a]" onclick="toggleSort('volSortVal')">
+                  <span>VOL/CAT</span>
+                  <span id="sort-arrow-volSortVal" class="text-[#0f172a]"></span>
+                </th>
+                <th id="th-c-col" class="py-2 px-1.5">60H C</th>
+                <th id="th-v-col" class="py-2 px-1.5">6H V</th>
+                <th class="py-2 px-1.5 cursor-pointer hover:text-[#0f172a]" onclick="toggleSort('vChangeAbs')">
+                  <span id="th-30abs">30C ABS</span>
+                  <span id="sort-arrow-vChangeAbs" class="text-[#0f172a] font-bold">↓</span>
+                </th>
+                <th class="py-2 px-1.5 cursor-pointer hover:text-[#0f172a]" onclick="toggleSort('vChangeDir')">
+                  <span id="th-30dir">30C DIR</span>
+                  <span id="sort-arrow-vChangeDir" class="text-[#0f172a]"></span>
+                </th>
+                <th class="py-2 px-1.5 cursor-pointer hover:text-[#0f172a]" onclick="toggleSort('eChangeAbs2')">
+                  <span id="th-2abs">2C ABS</span>
+                  <span id="sort-arrow-eChangeAbs2" class="text-[#0f172a]"></span>
+                </th>
+                <th class="py-2 px-1.5 cursor-pointer hover:text-[#0f172a]" onclick="toggleSort('eChangeDir')">
+                  <span id="th-8push">8C PUSH</span>
+                  <span id="sort-arrow-eChangeDir" class="text-[#0f172a]"></span>
+                </th>
+                <th class="py-2 px-1.5 cursor-pointer hover:text-[#0f172a]" onclick="toggleSort('coilSpreadPct')">
+                  <span>COIL</span>
+                  <span id="sort-arrow-coilSpreadPct" class="text-[#0f172a]"></span>
+                </th>
+                <th class="py-2 px-2">SENT</th>
+              </tr>
+            </thead>
+            <tbody id="screener-tbody" class="divide-y divide-[#e2e8f0] text-[11px] tabular-nums">
+              <!-- Rows injected dynamically -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Compact Bottom Telemetry Footer -->
+        <div class="shrink-0 px-2.5 py-1 bg-[#f8fafc] border-t border-[#e2e8f0] flex items-center justify-between text-[9px] font-mono text-slate-500">
+          <span id="table-footer-note" class="truncate">OKX WS + 15sn Auto-Sync</span>
+          <span id="ws-telemetry" class="shrink-0 ml-2">Ticks: 0</span>
+        </div>
+      </section>
+
+      <!-- =================================================================== -->
+      <!-- RIGHT %75: FULL-HEIGHT HORIZONTAL DM CHARTS WORKSPACE               -->
+      <!-- =================================================================== -->
+      <section id="right-dmcharts-pane" class="bg-[#0b0f19] relative">
+        <iframe
+          id="dmcharts-frame"
+          src="/chart/?symbol=BTCUSDT"
+          class="w-full h-full border-0 block"
+          allow="clipboard-read; clipboard-write; fullscreen"
+          loading="eager"
+          title="DM Charts Workspace"
+        ></iframe>
+      </section>
+
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // 0. CLERK SESSION & PER-UID ISOLATION ENGINE
+    // =========================================================================
+    let currentUser = null; // { uid, username, displayUsername }
+    let terminalInitialized = false;
+
+    function initClerkSession(clerkUser) {
+      if (!clerkUser || !clerkUser.id) return;
+      if (currentUser && currentUser.uid === clerkUser.id && terminalInitialized) return;
+
+      const emailPrefix = clerkUser.primaryEmailAddress && clerkUser.primaryEmailAddress.emailAddress
+        ? clerkUser.primaryEmailAddress.emailAddress.split('@')[0]
+        : '';
+      const rawName = clerkUser.username || emailPrefix || clerkUser.firstName || 'trader';
+      const normUser = rawName.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'trader';
+
+      currentUser = {
+        uid: clerkUser.id,
+        username: normUser,
+        displayUsername: rawName
+      };
+
+      // Hydrate user-specific isolated state by Clerk UID
+      const uData = loadCurrentUserData();
+      state.watchlist = uData.watchlist || [];
+      state.userCustomSymbols = uData.customSymbols || { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] };
+      state.userExtraXStocks = new Set(uData.extraXStocks || []);
+      state.universe = uData.preferences.universe || 'CRYPTO';
+      state.evcId = uData.preferences.evcId || '60H';
+      state.direction = uData.preferences.direction || 'LONG';
+      state.preset = uData.preferences.preset || 'ALL';
+      state.okxLiqFilter = uData.preferences.okxLiqFilter || 'ALL';
+      state.cfdCatFilter = uData.preferences.cfdCatFilter || 'ALL';
+      state.filters = uData.preferences.filters;
+
+      // Update Header Profile Badge
+      document.getElementById('user-display-handle').textContent = `@${currentUser.username}`;
+      document.getElementById('user-avatar-char').textContent = currentUser.username.charAt(0).toUpperCase();
+      document.getElementById('user-profile-pill').title = `Clerk Oturumu: ${rawName} (${currentUser.uid})`;
+
+      // Show Main Terminal Screen
+      document.getElementById('app-shell').classList.remove('hidden');
+      document.body.classList.add('app-active');
+
+      if (!terminalInitialized) {
+        terminalInitialized = true;
+        updateUniverseButtons();
+        syncDirectionButtonsUI();
+        syncPresetButtonsUI();
+        renderSidebarWatchlist();
+        startWsFlushLoop();
+        startSilentTickerRefresh();
+        loadActiveUniverse(false);
+      }
+    }
+
+    function getUserStorageKey(uid) {
+      return `mentfx_user_${uid}_data`;
+    }
+
+    function getDefaultUserData() {
+      return {
+        watchlist: [],
+        customSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] },
+        extraXStocks: [],
+        preferences: {
+          universe: 'CRYPTO',
+          evcId: '60H',
+          direction: 'LONG',
+          preset: 'ALL',
+          okxLiqFilter: 'ALL',
+          cfdCatFilter: 'ALL',
+          filters: {
+            liquidNames: { active: false, minDollarVolM: 0.25 },
+            strongMovers: { active: false, min30AbsPct: 8.0 },
+            directionalV: { active: false, vLookback: 30, minVDirPct: 5.0 },
+            bullishPushE: { active: false, eLookback: 8, minEDirPct: 1.5 },
+            coilCompression: { active: false, maxCoilPct: 3.5 },
+            max50Cross: { enabled: false, active: false, maxCrosses: 2 },
+            min2cAbs: { enabled: false, active: false, min2cPct: 1.0 },
+            emaAlignment: { enabled: false, active: false }
+          }
+        }
+      };
+    }
+
+    function loadCurrentUserData() {
+      if (!currentUser) return getDefaultUserData();
+      try {
+        const raw = localStorage.getItem(getUserStorageKey(currentUser.uid));
+        if (!raw) return getDefaultUserData();
+        const parsed = JSON.parse(raw);
+        return {
+          ...getDefaultUserData(),
+          ...parsed,
+          customSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [], ...(parsed.customSymbols || {}) },
+          preferences: {
+            ...getDefaultUserData().preferences,
+            ...(parsed.preferences || {}),
+            filters: {
+              ...getDefaultUserData().preferences.filters,
+              ...((parsed.preferences && parsed.preferences.filters) || {})
+            }
+          }
+        };
+      } catch {
+        return getDefaultUserData();
+      }
+    }
+
+    function persistCurrentUserData() {
+      if (!currentUser) return;
+      const payload = {
+        watchlist: state.watchlist,
+        customSymbols: state.userCustomSymbols,
+        extraXStocks: Array.from(state.userExtraXStocks || []),
+        preferences: {
+          universe: state.universe,
+          evcId: state.evcId,
+          direction: state.direction,
+          preset: state.preset,
+          okxLiqFilter: state.okxLiqFilter,
+          cfdCatFilter: state.cfdCatFilter,
+          filters: state.filters
+        }
+      };
+      localStorage.setItem(getUserStorageKey(currentUser.uid), JSON.stringify(payload));
+    }
+
+    async function handleAuthLogout() {
+      persistCurrentUserData();
+      disconnectAllWs();
+      if (silentRefreshTimer) clearInterval(silentRefreshTimer);
+      currentUser = null;
+      terminalInitialized = false;
+
+      // Clear user-specific data from memory
+      state.watchlist = [];
+      state.userCustomSymbols = { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] };
+      state.userExtraXStocks = new Set();
+      state.selectedSymbol = null;
+
+      document.body.classList.remove('app-active');
+      document.getElementById('app-shell').classList.add('hidden');
+
+      const redirectUrl = getValidHttpRedirectUrl();
+      if (window.Clerk && redirectUrl) {
+        try {
+          document.body.style.display = 'none';
+          await window.Clerk.signOut();
+          window.Clerk.openSignIn({ redirectUrl });
+          return;
+        } catch (err) {
+          console.warn('Clerk signOut fallback:', err);
+        }
+      }
+
+      activateFallbackSession();
+    }
+
+    // =========================================================================
+    // 1. UNIVERSES, EVC PROFILES & STATE
+    // =========================================================================
+    const CFD_CATALOG = [
+      { symbol: 'EURUSD', cat: 'FX', tv: 'OANDA:EURUSD', name: 'Euro / US Dollar' },
+      { symbol: 'GBPUSD', cat: 'FX', tv: 'OANDA:GBPUSD', name: 'British Pound / US Dollar' },
+      { symbol: 'USDJPY', cat: 'FX', tv: 'OANDA:USDJPY', name: 'US Dollar / Japanese Yen' },
+      { symbol: 'USDCAD', cat: 'FX', tv: 'OANDA:USDCAD', name: 'US Dollar / Canadian Dollar' },
+      { symbol: 'AUDUSD', cat: 'FX', tv: 'OANDA:AUDUSD', name: 'Australian Dollar / US Dollar' },
+      { symbol: 'NZDUSD', cat: 'FX', tv: 'OANDA:NZDUSD', name: 'New Zealand Dollar / US Dollar' },
+      { symbol: 'USDCHF', cat: 'FX', tv: 'OANDA:USDCHF', name: 'US Dollar / Swiss Franc' },
+      { symbol: 'USDTRY', cat: 'FX', tv: 'OANDA:USDTRY', name: 'US Dollar / Turkish Lira' },
+      { symbol: 'EURJPY', cat: 'FX', tv: 'OANDA:EURJPY', name: 'Euro / Japanese Yen' },
+      { symbol: 'GBPJPY', cat: 'FX', tv: 'OANDA:GBPJPY', name: 'British Pound / Japanese Yen' },
+      { symbol: 'EURGBP', cat: 'FX', tv: 'OANDA:EURGBP', name: 'Euro / British Pound' },
+      { symbol: 'AUDJPY', cat: 'FX', tv: 'OANDA:AUDJPY', name: 'Australian Dollar / Japanese Yen' },
+      { symbol: 'CADJPY', cat: 'FX', tv: 'OANDA:CADJPY', name: 'Canadian Dollar / Japanese Yen' },
+      { symbol: 'EURAUD', cat: 'FX', tv: 'OANDA:EURAUD', name: 'Euro / Australian Dollar' },
+      { symbol: 'GBPAUD', cat: 'FX', tv: 'OANDA:GBPAUD', name: 'British Pound / Australian Dollar' },
+      { symbol: 'US500', cat: 'INDICES', tv: 'FOREXCOM:SPX500', name: 'S&P 500 Index CFD' },
+      { symbol: 'US100', cat: 'INDICES', tv: 'FOREXCOM:NSXUSD', name: 'Nasdaq 100 Index CFD' },
+      { symbol: 'US30', cat: 'INDICES', tv: 'FOREXCOM:DJI', name: 'Dow Jones 30 Index CFD' },
+      { symbol: 'GER40', cat: 'INDICES', tv: 'FOREXCOM:GRXEUR', name: 'DAX 40 Germany Index' },
+      { symbol: 'UK100', cat: 'INDICES', tv: 'FOREXCOM:UKXGBP', name: 'FTSE 100 UK Index' },
+      { symbol: 'JP225', cat: 'INDICES', tv: 'FOREXCOM:JP225', name: 'Nikkei 225 Japan Index' },
+      { symbol: 'DXY', cat: 'INDICES', tv: 'TVC:DXY', name: 'US Dollar Index' },
+      { symbol: 'XAUUSD', cat: 'METALS & OIL', tv: 'OANDA:XAUUSD', name: 'Gold Spot / USD' },
+      { symbol: 'XAGUSD', cat: 'METALS & OIL', tv: 'OANDA:XAGUSD', name: 'Silver Spot / USD' },
+      { symbol: 'XPTUSD', cat: 'METALS & OIL', tv: 'OANDA:XPTUSD', name: 'Platinum Spot / USD' },
+      { symbol: 'USOIL', cat: 'METALS & OIL', tv: 'TVC:USOIL', name: 'WTI Crude Oil' },
+      { symbol: 'UKOIL', cat: 'METALS & OIL', tv: 'TVC:UKOIL', name: 'Brent Crude Oil' },
+      { symbol: 'BTCUSD', cat: 'CRYPTO CFD', tv: 'BITSTAMP:BTCUSD', name: 'Bitcoin CFD / USD' },
+      { symbol: 'ETHUSD', cat: 'CRYPTO CFD', tv: 'BITSTAMP:ETHUSD', name: 'Ethereum CFD / USD' },
+      { symbol: 'SOLUSD', cat: 'CRYPTO CFD', tv: 'COINBASE:SOLUSD', name: 'Solana CFD / USD' },
+      { symbol: 'XRPUSD', cat: 'CRYPTO CFD', tv: 'BITSTAMP:XRPUSD', name: 'Ripple CFD / USD' }
+    ];
+
+    const US_STOCKS_CATALOG = [
+      'NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'AVGO', 'PLTR',
+      'MSTR', 'COIN', 'SMCI', 'ARM', 'NFLX', 'ORCL', 'QCOM', 'MU', 'UBER', 'CRWD',
+      'PANW', 'JPM', 'GS', 'LLY', 'XOM', 'BA', 'SPY', 'QQQ', 'IWM', 'GLD', 'SLV'
+    ];
+
+    const TOKENIZED_CATALOG = {
+      XNVDA: 'NASDAQ:NVDA', XMETA: 'NASDAQ:META', XAAPL: 'NASDAQ:AAPL', XTSLA: 'NASDAQ:TSLA',
+      XMSFT: 'NASDAQ:MSFT', XAMZN: 'NASDAQ:AMZN', XGOOGL: 'NASDAQ:GOOGL', XAMD: 'NASDAQ:AMD',
+      XPLTR: 'NASDAQ:PLTR', XCOIN: 'NASDAQ:COIN', XMSTR: 'NASDAQ:MSTR', XQQQ: 'NASDAQ:QQQ',
+      XSPY: 'AMEX:SPY', XNFLX: 'NASDAQ:NFLX', XAVGO: 'NASDAQ:AVGO', XHOOD: 'NASDAQ:HOOD',
+      XSOFI: 'NASDAQ:SOFI', XUBER: 'NYSE:UBER', XMU: 'NASDAQ:MU', XNVO: 'NYSE:NVO',
+      XPANW: 'NASDAQ:PANW', XCRCL: 'NYSE:CRCL', XMRVL: 'NASDAQ:MRVL', XINTC: 'NASDAQ:INTC', XSNDK: 'NASDAQ:SNDK'
+    };
+
+    const XSTOCK_TICKERS = new Set(['AAPL', 'AAOI', 'ABBV', 'ACN', 'ADBE', 'ADI', 'AEHR', 'ALAB', 'AMZN', 'AMD', 'AMAT', 'AMC', 'AMGN', 'ANT', 'APP', 'APLD', 'ARM', 'ASTS', 'ASML', 'AVGO', 'AXTI', 'BAC', 'BB', 'BE', 'BIDU', 'BMNR', 'BOT', 'BRKB', 'BSP', 'BX', 'CBRS', 'CEG', 'CGNX', 'CIEN', 'COIN', 'COHR', 'COST', 'CRCL', 'CRWD', 'CRWV', 'CRM', 'CRDO', 'CSCO', 'CVNA', 'CYPH', 'DDOG', 'DELL', 'DKNG', 'FLNC', 'FLY', 'FLEX', 'FWDI', 'GEV', 'GE', 'GILD', 'GLW', 'GME', 'GOOGL', 'GPRO', 'GS', 'GTLB', 'HIMS', 'HOOD', 'HPE', 'HUT', 'IBM', 'IBKR', 'INTC', 'INFQ', 'IONQ', 'IREN', 'ISRG', 'JNJ', 'JPM', 'KLAC', 'KO', 'LITE', 'LLY', 'LRCX', 'LUNR', 'MARA', 'MCD', 'META', 'MINIMAX', 'MP', 'MPWR', 'MRVL', 'MRNA', 'MRK', 'MSTR', 'MSFT', 'MU', 'NBIS', 'NET', 'NFLX', 'NKE', 'NOW', 'NVDA', 'NVO', 'OKTA', 'OKLO', 'ONDS', 'ON', 'ORCL', 'OSCR', 'OUST', 'PANW', 'PDD', 'PENG', 'PEP', 'PFE', 'PLTR', 'POPMART', 'POET', 'PURR', 'PYPL', 'QCOM', 'QNT', 'RDDT', 'RDW', 'RIVN', 'RIOT', 'RKLB', 'ROK', 'SECZ', 'SHAZ', 'SHEIN', 'SHOP', 'SIMO', 'SKHY', 'SMCI', 'SNDK', 'SNOW', 'SONY', 'SOFI', 'SPCX', 'STRC', 'TER', 'TEM', 'TEAM', 'TSM', 'TSLA', 'TSEM', 'TTWO', 'TTMI', 'TWLO', 'TWST', 'TXN', 'UNH', 'USAR', 'V', 'VICR', 'VRT', 'WDC', 'WEN', 'WMT', 'XIAOMI', 'XOM', 'ZHONGJI', 'ZM']);
+
+    function isTokenizedBase(base) {
+      if (Object.prototype.hasOwnProperty.call(TOKENIZED_CATALOG, base)) return true;
+      if (state.userExtraXStocks && state.userExtraXStocks.has(base)) return true;
+      if (base.length < 2 || base[0] !== 'X') return false;
+      return XSTOCK_TICKERS.has(base.slice(1));
+    }
+
+    function tokenizedTvSymbol(base) {
+      return TOKENIZED_CATALOG[base] || base.slice(1);
+    }
+
+    const TF_MS = {
+      '15m': 15 * 60 * 1000,
+      '1H': 60 * 60 * 1000,
+      '4H': 4 * 60 * 60 * 1000,
+      '6H': 6 * 60 * 60 * 1000,
+      '1Dutc': 24 * 60 * 60 * 1000
+    };
+
+    const EVC_PROFILES = {
+      '60H': { id: '60H', label: '65m/1H · 6H · 60H', eLabel: '1H', vLabel: '6H', cLabel: '60H', okxE: '1H', okxV: '6H', aggFactor: 10, volBarsPerDay: 4 },
+      '12H': { id: '12H', label: '15m · 1H · 12H', eLabel: '15m', vLabel: '1H', cLabel: '12H', okxE: '15m', okxV: '1H', aggFactor: 12, volBarsPerDay: 24 },
+      '1W': { id: '1W', label: '4H · 1D · 1W', eLabel: '4H', vLabel: '1D', cLabel: '1W', okxE: '4H', okxV: '1Dutc', aggFactor: 7, volBarsPerDay: 1 }
+    };
+
+    // MARKET_CACHE timestamps for 0ms tab switching + 5-min silent background refresh
+    const MARKET_CACHE_TS = { CRYPTO: 0, TOKEN: 0, CFD: 0, STOCKS: 0 };
+    const CACHE_TTL_MS = 5 * 60 * 1000;
+
+    let state = {
+      universe: 'CRYPTO',
+      evcId: '60H',
+      direction: 'LONG',
+      preset: 'ALL',
+      okxLiqFilter: 'ALL',
+      cfdCatFilter: 'ALL',
+      sortCol: 'vChangeAbs',
+      sortDir: 'desc',
+      autoSort: false,
+      selectedSymbol: null,
+      watchlist: [],
+      userCustomSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] },
+      userExtraXStocks: new Set(),
+      cache: {
+        CRYPTO: [],
+        TOKEN: [],
+        CFD: [],
+        STOCKS: []
+      },
+      filters: {
+        liquidNames: { active: false, minDollarVolM: 0.25 },
+        strongMovers: { active: false, min30AbsPct: 8.0 },
+        directionalV: { active: false, vLookback: 30, minVDirPct: 5.0 },
+        bullishPushE: { active: false, eLookback: 8, minEDirPct: 1.5 },
+        coilCompression: { active: false, maxCoilPct: 3.5 },
+        max50Cross: { enabled: false, active: false, maxCrosses: 2 },
+        min2cAbs: { enabled: false, active: false, min2cPct: 1.0 },
+        emaAlignment: { enabled: false, active: false }
+      }
+    };
+
+    // =========================================================================
+    // 2. FAST 15-PAIR PARALLEL BATCH POOL WITH 3s TIMEOUT (ZERO 99% STALL)
+    // =========================================================================
+    const sleep = ms => new Promise(res => setTimeout(res, ms));
+
+    async function fetchWithTimeout(url, timeoutMs = 3000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        return res;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function runParallelBatches(items, workerFn, batchSize = 15, onBatchComplete = null) {
+      const results = [];
+      for (let i = 0; i < items.length; i += batchSize) {
+        const chunk = items.slice(i, i + batchSize);
+        const settled = await Promise.allSettled(chunk.map((item, idx) => workerFn(item, i + idx)));
+        for (const s of settled) {
+          if (s.status === 'fulfilled' && s.value) {
+            results.push(s.value);
+          }
+        }
+        if (onBatchComplete) {
+          onBatchComplete(Math.min(i + batchSize, items.length), items.length, results);
+        }
+      }
+      return results;
+    }
+
+    // =========================================================================
+    // 3. OHLCV AGGREGATION & MENTFX TECHNICAL INDICATORS
+    // =========================================================================
+    function aggregateCandles(bars, factor) {
+      if (!bars || !bars.length) return [];
+      if (factor <= 1) return bars.slice();
+      const out = [];
+      for (let i = 0; i < bars.length; i += factor) {
+        const chunk = bars.slice(i, i + factor);
+        if (!chunk.length) continue;
+        let h = -Infinity, l = Infinity, v = 0, quoteVol = 0;
+        for (const b of chunk) {
+          if (b.h > h) h = b.h;
+          if (b.l < l) l = b.l;
+          v += b.v || 0;
+          quoteVol += b.quoteVol || 0;
+        }
+        out.push({ ts: chunk[0].ts, o: chunk[0].o, h, l, c: chunk[chunk.length - 1].c, v, quoteVol });
+      }
+      return out;
+    }
+
+    function computeEMA(closes, period) {
+      if (!closes.length) return [];
+      const k = 2 / (period + 1);
+      const ema = [closes[0]];
+      for (let i = 1; i < closes.length; i++) {
+        ema.push(closes[i] * k + ema[i - 1] * (1 - k));
+      }
+      return ema;
+    }
+
+    function computeSMA(closes, period) {
+      const sma = [];
+      for (let i = 0; i < closes.length; i++) {
+        const start = Math.max(0, i - period + 1);
+        const slice = closes.slice(start, i + 1);
+        sma.push(slice.reduce((a, b) => a + b, 0) / slice.length);
+      }
+      return sma;
+    }
+
+    function analyzeStructure(candles, isLong) {
+      const n = candles.length;
+      if (n < 5) {
+        return {
+          lastClose: candles[n - 1]?.c || 0,
+          ema5: 0, ema10: 0, ema20: 0, sma50: 0,
+          sma50SlopeUp: false, crosses50: 99,
+          aligned: false, emaStackStrict: false,
+          above50: false, coilSpreadPct: 99, distFrom20Pct: 0
+        };
+      }
+      const closes = candles.map(b => b.c);
+      const lastClose = closes[n - 1];
+
+      const ema5Arr = computeEMA(closes, 5);
+      const ema10Arr = computeEMA(closes, 10);
+      const ema20Arr = computeEMA(closes, 20);
+      const sma50Arr = computeSMA(closes, Math.min(50, n));
+
+      const ema5 = ema5Arr[n - 1];
+      const ema10 = ema10Arr[n - 1];
+      const ema20 = ema20Arr[n - 1];
+      const sma50 = sma50Arr[n - 1];
+      const sma50Prev = sma50Arr[Math.max(0, n - 6)];
+      const sma50SlopeUp = sma50 >= sma50Prev;
+
+      let crosses50 = 0;
+      const startIdx = Math.max(1, n - 25);
+      for (let i = startIdx; i < n; i++) {
+        const prevDiff = closes[i - 1] - sma50Arr[i - 1];
+        const currDiff = closes[i] - sma50Arr[i];
+        if ((prevDiff <= 0 && currDiff > 0) || (prevDiff >= 0 && currDiff < 0)) {
+          crosses50++;
+        }
+      }
+
+      const maxEma = Math.max(ema5, ema10, ema20);
+      const minEma = Math.min(ema5, ema10, ema20);
+      const coilSpreadPct = lastClose > 0 ? ((maxEma - minEma) / lastClose) * 100 : 0;
+
+      const distFrom20Pct = ema20 > 0
+        ? (isLong ? ((lastClose - ema20) / ema20) * 100 : ((ema20 - lastClose) / ema20) * 100)
+        : 0;
+
+      const emaStackStrict = isLong
+        ? (lastClose > ema5 && ema5 > ema10 && ema10 > ema20)
+        : (lastClose < ema5 && ema5 < ema10 && ema10 < ema20);
+
+      const aligned = isLong
+        ? (lastClose > ema20 && ema20 > sma50 && ema5 >= ema10 * 0.996)
+        : (lastClose < ema20 && ema20 < sma50 && ema5 <= ema10 * 1.004);
+
+      const above50 = isLong ? (lastClose > sma50) : (lastClose < sma50);
+
+      return { lastClose, ema5, ema10, ema20, sma50, sma50SlopeUp, crosses50, aligned, emaStackStrict, above50, coilSpreadPct, distFrom20Pct };
+    }
+
+    function calcCandleWindow(candles, requestedLookback) {
+      const n = candles.length;
+      if (n < 2) {
+        const c = candles[0]?.c || 0;
+        return { lookbackUsed: 0, currentClose: c, highestHigh: c, lowestLow: c, absPct: 0, bullExpPct: 0, bearExpPct: 0 };
+      }
+      const effLookback = Math.min(requestedLookback, n - 1);
+      const slice = candles.slice(-effLookback);
+      const currentClose = slice[slice.length - 1].c;
+
+      let highestHigh = -Infinity, lowestLow = Infinity;
+      for (const b of slice) {
+        if (b.h > highestHigh) highestHigh = b.h;
+        if (b.l < lowestLow) lowestLow = b.l;
+      }
+
+      const absPct = lowestLow > 0 ? ((highestHigh - lowestLow) / lowestLow) * 100 : 0;
+      const bullExpPct = lowestLow > 0 ? ((currentClose - lowestLow) / lowestLow) * 100 : 0;
+      const bearExpPct = highestHigh > 0 ? ((highestHigh - currentClose) / highestHigh) * 100 : 0;
+
+      return { lookbackUsed: effLookback, currentClose, highestHigh, lowestLow, absPct, bullExpPct, bearExpPct };
+    }
+
+    // =========================================================================
+    // 3B. OKX WEBSOCKET v5 ENGINE + 15-SECOND SILENT BACKGROUND REFRESH
+    // =========================================================================
+    const wsEngine = {
+      enabled: true,
+      pubWs: null,
+      bizWs: null,
+      pubPingTimer: null,
+      bizPingTimer: null,
+      pubReconnectTimer: null,
+      bizReconnectTimer: null,
+      pubBackoff: 1000,
+      bizBackoff: 1000,
+      subscribedTickers: new Set(),
+      subscribedCandles: new Set(),
+      dirtySymbols: new Set(),
+      lastPrices: new Map(),
+      tickCount: 0,
+      flushTimer: null,
+      autoSortCounter: 0
+    };
+
+    let silentRefreshTimer = null;
+
+    function startSilentTickerRefresh() {
+      if (silentRefreshTimer) clearInterval(silentRefreshTimer);
+      silentRefreshTimer = setInterval(async () => {
+        if (!currentUser) return;
+        try {
+          const res = await fetchWithTimeout('https://www.okx.com/api/v5/market/tickers?instType=SPOT', 3000);
+          if (!res.ok) return;
+          const json = await res.json();
+          if (!json.data || !Array.isArray(json.data)) return;
+
+          const profile = EVC_PROFILES[state.evcId];
+          const eMs = TF_MS[profile.okxE] || 3600000;
+          const vMs = TF_MS[profile.okxV] || 21600000;
+          const now = Date.now();
+
+          for (const d of json.data) {
+            const instId = d.instId;
+            const lastPx = parseFloat(d.last);
+            if (!instId || isNaN(lastPx) || lastPx <= 0) continue;
+            const asset = findCachedOkxAsset(instId);
+            if (!asset) continue;
+
+            applyTickToBars(asset.eBars, lastPx, now, eMs);
+            applyTickToBars(asset.vBars, lastPx, now, vMs);
+            asset.cBars = aggregateCandles(asset.vBars, profile.aggFactor);
+            wsEngine.dirtySymbols.add(instId);
+          }
+        } catch {}
+      }, 15000);
+    }
+
+    function updateWsBadge(mode, text) {
+      const badge = document.getElementById('ws-badge');
+      const dot = document.getElementById('ws-dot');
+      const txt = document.getElementById('ws-text');
+      if (!badge || !dot || !txt) return;
+      txt.textContent = text;
+
+      if (mode === 'LIVE') {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-50 text-[#16a34a] border border-emerald-200 cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#16a34a] animate-ping';
+      } else if (mode === 'CONNECTING') {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200 cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse';
+      } else if (mode === 'PAUSED') {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-slate-100 text-slate-600 border border-slate-200 cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-slate-400';
+      } else {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-50 text-[#dc2626] border border-rose-200 cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#dc2626]';
+      }
+    }
+
+    function sendBatchedArgs(ws, op, argsList, batchSize = 50) {
+      if (!ws || ws.readyState !== WebSocket.OPEN || !argsList.length) return;
+      for (let i = 0; i < argsList.length; i += batchSize) {
+        ws.send(JSON.stringify({ op, args: argsList.slice(i, i + batchSize) }));
+      }
+    }
+
+    function getAllLoadedOkxSymbols() {
+      const set = new Set();
+      (state.cache.CRYPTO || []).forEach(a => set.add(a.symbol));
+      (state.cache.TOKEN || []).forEach(a => set.add(a.symbol));
+      return set;
+    }
+
+    function syncOkxTickerSubscriptions() {
+      const ws = wsEngine.pubWs;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+      const desired = getAllLoadedOkxSymbols();
+      const toSub = [], toUnsub = [];
+
+      desired.forEach(sym => {
+        if (!wsEngine.subscribedTickers.has(sym)) {
+          toSub.push({ channel: 'tickers', instId: sym });
+          wsEngine.subscribedTickers.add(sym);
+        }
+      });
+
+      wsEngine.subscribedTickers.forEach(sym => {
+        if (!desired.has(sym)) {
+          toUnsub.push({ channel: 'tickers', instId: sym });
+          wsEngine.subscribedTickers.delete(sym);
+        }
+      });
+
+      if (toUnsub.length) sendBatchedArgs(ws, 'unsubscribe', toUnsub, 50);
+      if (toSub.length) sendBatchedArgs(ws, 'subscribe', toSub, 50);
+
+      if (wsEngine.subscribedTickers.size > 0) {
+        updateWsBadge('LIVE', `WS CANLI · ${wsEngine.subscribedTickers.size}`);
+      }
+    }
+
+    function syncOkxSelectedCandleSubscriptions() {
+      const ws = wsEngine.bizWs;
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+      const profile = EVC_PROFILES[state.evcId];
+      const desiredKeys = new Set();
+      const okxSet = getAllLoadedOkxSymbols();
+
+      const targets = new Set();
+      if (state.selectedSymbol && okxSet.has(state.selectedSymbol)) targets.add(state.selectedSymbol);
+      state.watchlist.forEach(w => { if (okxSet.has(w.symbol)) targets.add(w.symbol); });
+
+      targets.forEach(sym => {
+        desiredKeys.add(`candle${profile.okxE}|${sym}`);
+        desiredKeys.add(`candle${profile.okxV}|${sym}`);
+      });
+
+      const toSub = [], toUnsub = [];
+      desiredKeys.forEach(key => {
+        if (!wsEngine.subscribedCandles.has(key)) {
+          const [channel, instId] = key.split('|');
+          toSub.push({ channel, instId });
+          wsEngine.subscribedCandles.add(key);
+        }
+      });
+
+      wsEngine.subscribedCandles.forEach(key => {
+        if (!desiredKeys.has(key)) {
+          const [channel, instId] = key.split('|');
+          toUnsub.push({ channel, instId });
+          wsEngine.subscribedCandles.delete(key);
+        }
+      });
+
+      if (toUnsub.length) sendBatchedArgs(ws, 'unsubscribe', toUnsub, 30);
+      if (toSub.length) sendBatchedArgs(ws, 'subscribe', toSub, 30);
+    }
+
+    function findCachedOkxAsset(instId) {
+      let asset = (state.cache.CRYPTO || []).find(a => a.symbol === instId);
+      if (!asset) asset = (state.cache.TOKEN || []).find(a => a.symbol === instId);
+      return asset;
+    }
+
+    function applyTickToBars(bars, price, ts, barMs) {
+      if (!bars || !bars.length || !price || price <= 0) return;
+      const bucketTs = Math.floor(ts / barMs) * barMs;
+      const last = bars[bars.length - 1];
+      if (bucketTs > last.ts) {
+        bars.push({ ts: bucketTs, o: price, h: price, l: price, c: price, v: 0, quoteVol: 0 });
+        if (bars.length > 220) bars.shift();
+      } else {
+        last.c = price;
+        if (price > last.h) last.h = price;
+        if (price < last.l) last.l = price;
+      }
+    }
+
+    function handleOkxTickerMessage(msg) {
+      if (!msg.data || !Array.isArray(msg.data)) return;
+      const profile = EVC_PROFILES[state.evcId];
+      const eMs = TF_MS[profile.okxE] || 3600000;
+      const vMs = TF_MS[profile.okxV] || 21600000;
+
+      for (const d of msg.data) {
+        const instId = d.instId;
+        const lastPx = parseFloat(d.last);
+        const ts = parseInt(d.ts, 10) || Date.now();
+        if (!instId || isNaN(lastPx) || lastPx <= 0) continue;
+
+        const asset = findCachedOkxAsset(instId);
+        if (!asset) continue;
+
+        applyTickToBars(asset.eBars, lastPx, ts, eMs);
+        applyTickToBars(asset.vBars, lastPx, ts, vMs);
+        asset.cBars = aggregateCandles(asset.vBars, profile.aggFactor);
+
+        wsEngine.tickCount++;
+        wsEngine.dirtySymbols.add(instId);
+      }
+    }
+
+    function handleOkxCandleMessage(msg) {
+      if (!msg.arg || !msg.data || !Array.isArray(msg.data)) return;
+      const { channel, instId } = msg.arg;
+      const profile = EVC_PROFILES[state.evcId];
+      const asset = findCachedOkxAsset(instId);
+      if (!asset) return;
+
+      const isE = channel === `candle${profile.okxE}`;
+      const isV = channel === `candle${profile.okxV}`;
+      if (!isE && !isV) return;
+
+      const targetBars = isE ? asset.eBars : asset.vBars;
+      if (!targetBars || !targetBars.length) return;
+
+      for (const r of msg.data) {
+        const bar = { ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) };
+        if (!bar.c || bar.c <= 0) continue;
+        const last = targetBars[targetBars.length - 1];
+        if (bar.ts === last.ts) targetBars[targetBars.length - 1] = bar;
+        else if (bar.ts > last.ts) {
+          targetBars.push(bar);
+          if (targetBars.length > 220) targetBars.shift();
+        }
+      }
+
+      if (isV) asset.cBars = aggregateCandles(asset.vBars, profile.aggFactor);
+      wsEngine.tickCount++;
+      wsEngine.dirtySymbols.add(instId);
+    }
+
+    function connectOkxPublicWs() {
+      if (!wsEngine.enabled || !currentUser) return;
+      if (wsEngine.pubWs && (wsEngine.pubWs.readyState === WebSocket.OPEN || wsEngine.pubWs.readyState === WebSocket.CONNECTING)) {
+        syncOkxTickerSubscriptions();
+        return;
+      }
+
+      updateWsBadge('CONNECTING', 'WS: BAĞLANIYOR');
+      const ws = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
+      wsEngine.pubWs = ws;
+
+      ws.onopen = () => {
+        wsEngine.pubBackoff = 1000;
+        wsEngine.subscribedTickers.clear();
+        syncOkxTickerSubscriptions();
+        clearInterval(wsEngine.pubPingTimer);
+        wsEngine.pubPingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 20000);
+      };
+
+      ws.onmessage = evt => {
+        if (evt.data === 'pong') return;
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.arg && msg.arg.channel === 'tickers') handleOkxTickerMessage(msg);
+        } catch {}
+      };
+
+      ws.onerror = () => updateWsBadge('ERROR', 'WS: HATA');
+
+      ws.onclose = () => {
+        clearInterval(wsEngine.pubPingTimer);
+        wsEngine.subscribedTickers.clear();
+        if (!wsEngine.enabled || !currentUser) {
+          updateWsBadge('PAUSED', 'WS: KAPALI');
+          return;
+        }
+        updateWsBadge('CONNECTING', 'WS: YENİDEN...');
+        clearTimeout(wsEngine.pubReconnectTimer);
+        wsEngine.pubReconnectTimer = setTimeout(() => {
+          wsEngine.pubBackoff = Math.min(15000, wsEngine.pubBackoff * 2);
+          connectOkxPublicWs();
+        }, wsEngine.pubBackoff);
+      };
+    }
+
+    function connectOkxBusinessWs() {
+      if (!wsEngine.enabled || !currentUser) return;
+      if (wsEngine.bizWs && (wsEngine.bizWs.readyState === WebSocket.OPEN || wsEngine.bizWs.readyState === WebSocket.CONNECTING)) {
+        syncOkxSelectedCandleSubscriptions();
+        return;
+      }
+
+      const ws = new WebSocket('wss://ws.okx.com:8443/ws/v5/business');
+      wsEngine.bizWs = ws;
+
+      ws.onopen = () => {
+        wsEngine.bizBackoff = 1000;
+        wsEngine.subscribedCandles.clear();
+        syncOkxSelectedCandleSubscriptions();
+        clearInterval(wsEngine.bizPingTimer);
+        wsEngine.bizPingTimer = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send('ping'); }, 20000);
+      };
+
+      ws.onmessage = evt => {
+        if (evt.data === 'pong') return;
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg.arg && msg.arg.channel && msg.arg.channel.startsWith('candle')) handleOkxCandleMessage(msg);
+        } catch {}
+      };
+
+      ws.onclose = () => {
+        clearInterval(wsEngine.bizPingTimer);
+        wsEngine.subscribedCandles.clear();
+        if (!wsEngine.enabled || !currentUser) return;
+        clearTimeout(wsEngine.bizReconnectTimer);
+        wsEngine.bizReconnectTimer = setTimeout(() => {
+          wsEngine.bizBackoff = Math.min(15000, wsEngine.bizBackoff * 2);
+          connectOkxBusinessWs();
+        }, wsEngine.bizBackoff);
+      };
+    }
+
+    function disconnectAllWs() {
+      clearInterval(wsEngine.pubPingTimer);
+      clearInterval(wsEngine.bizPingTimer);
+      clearTimeout(wsEngine.pubReconnectTimer);
+      clearTimeout(wsEngine.bizReconnectTimer);
+      if (wsEngine.pubWs) { try { wsEngine.pubWs.close(); } catch {} wsEngine.pubWs = null; }
+      if (wsEngine.bizWs) { try { wsEngine.bizWs.close(); } catch {} wsEngine.bizWs = null; }
+      wsEngine.subscribedTickers.clear();
+      wsEngine.subscribedCandles.clear();
+    }
+
+    function toggleWebSocket() {
+      wsEngine.enabled = !wsEngine.enabled;
+      if (wsEngine.enabled) {
+        showToast('Canlı WebSocket akışı başlatılıyor...');
+        if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
+          connectOkxPublicWs();
+          connectOkxBusinessWs();
+        } else {
+          updateWsBadge('PAUSED', 'WS: OKX MODUNDA');
+        }
+      } else {
+        disconnectAllWs();
+        updateWsBadge('PAUSED', 'WS: DURAKLATILDI');
+        showToast('WebSocket akışı duraklatıldı');
+      }
+    }
+
+    function toggleAutoSort() {
+      state.autoSort = !state.autoSort;
+      const btn = document.getElementById('autosort-btn');
+      if (state.autoSort) {
+        btn.className = 'px-1.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 text-[9px] font-mono font-bold text-[#16a34a] cursor-pointer';
+        btn.textContent = 'AUTO: ON';
+      } else {
+        btn.className = 'px-1.5 py-0.5 rounded border border-[#e2e8f0] bg-white text-[9px] font-mono font-bold text-slate-600 cursor-pointer';
+        btn.textContent = 'AUTO: OFF';
+      }
+    }
+
+    function startWsFlushLoop() {
+      if (wsEngine.flushTimer) clearInterval(wsEngine.flushTimer);
+      wsEngine.flushTimer = setInterval(() => {
+        const telem = document.getElementById('ws-telemetry');
+        if (telem) telem.textContent = `Ticks: ${wsEngine.tickCount.toLocaleString('tr-TR')}`;
+
+        if (!wsEngine.dirtySymbols.size) return;
+        const batch = Array.from(wsEngine.dirtySymbols);
+        wsEngine.dirtySymbols.clear();
+
+        if (state.universe !== 'CRYPTO' && state.universe !== 'TOKEN') return;
+
+        const profile = EVC_PROFILES[state.evcId];
+        const isLong = state.direction === 'LONG';
+        const dirTextClass = isLong ? 'text-[#16a34a]' : 'text-[#dc2626]';
+        const sentClasses = {
+          emerald: 'bg-emerald-50 text-[#16a34a] border-emerald-200',
+          crimson: 'bg-rose-50 text-[#dc2626] border-rose-200',
+          amber: 'bg-amber-50 text-amber-700 border-amber-200',
+          blue: 'bg-blue-50 text-blue-700 border-blue-200',
+          slate: 'bg-slate-100 text-slate-600 border-slate-200'
+        };
+
+        let selectedUpdated = null;
+
+        for (const sym of batch) {
+          const asset = (state.cache[state.universe] || []).find(a => a.symbol === sym);
+          if (!asset) continue;
+
+          const r = evaluateAsset(asset);
+          const prevPx = wsEngine.lastPrices.get(sym);
+          wsEngine.lastPrices.set(sym, r.lastPrice);
+
+          if (sym === state.selectedSymbol) selectedUpdated = r;
+
+          const tr = document.querySelector(`tr[data-symbol="${sym}"]`);
+          if (!tr) continue;
+
+          const priceEl = tr.querySelector('.cell-price');
+          if (priceEl) {
+            priceEl.textContent = r.isOtc ? formatPrice(r.lastPrice) : '$' + formatPrice(r.lastPrice);
+            if (prevPx !== undefined && prevPx !== r.lastPrice) {
+              const cls = r.lastPrice > prevPx ? 'flash-up' : 'flash-down';
+              tr.classList.remove('flash-up', 'flash-down');
+              void tr.offsetWidth;
+              tr.classList.add(cls);
+            }
+          }
+
+          const cEl = tr.querySelector('.cell-c-badge');
+          if (cEl) {
+            cEl.innerHTML = r.cStruct.aligned
+              ? `<span class="px-1 py-0.5 rounded bg-emerald-50 text-[#16a34a] font-mono text-[9px] font-bold">ALIGN</span>`
+              : r.cStruct.above50
+                ? `<span class="px-1 py-0.5 rounded bg-amber-50 text-amber-700 font-mono text-[9px] font-bold">HOLD</span>`
+                : `<span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono text-[9px]">WEAK</span>`;
+          }
+
+          const vEl = tr.querySelector('.cell-v-badge');
+          if (vEl) {
+            vEl.innerHTML = r.vStruct.aligned
+              ? `<span class="px-1 py-0.5 rounded bg-emerald-50 text-[#16a34a] font-mono text-[9px] font-bold">ALIGN</span>`
+              : r.vStruct.above50
+                ? `<span class="px-1 py-0.5 rounded bg-amber-50 text-amber-700 font-mono text-[9px] font-bold">HOLD</span>`
+                : `<span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono text-[9px]">CHOP</span>`;
+          }
+
+          const vAbsEl = tr.querySelector('.cell-v-abs');
+          if (vAbsEl) vAbsEl.innerHTML = `<span class="font-bold text-[#16a34a]">${r.vChangeAbs.toFixed(1)}%</span>`;
+
+          const vDirEl = tr.querySelector('.cell-v-dir');
+          if (vDirEl) vDirEl.innerHTML = `<span class="font-bold ${dirTextClass}">${r.vChangeDir.toFixed(1)}%</span>`;
+
+          const eAbsEl = tr.querySelector('.cell-e-abs2');
+          if (eAbsEl) eAbsEl.innerHTML = `<span class="font-bold text-[#16a34a]">${r.eChangeAbs2.toFixed(1)}%</span>`;
+
+          const eDirEl = tr.querySelector('.cell-e-dir');
+          if (eDirEl) eDirEl.innerHTML = `<span class="font-bold ${dirTextClass}">${r.eChangeDir.toFixed(1)}%</span>`;
+
+          const coilEl = tr.querySelector('.cell-coil');
+          if (coilEl) {
+            coilEl.className = `cell-coil py-1.5 px-1.5 font-mono text-[10px] font-semibold ${r.coilSpreadPct <= 3.5 ? 'text-amber-700' : 'text-slate-600'}`;
+            coilEl.textContent = `${r.coilSpreadPct.toFixed(1)}%`;
+          }
+
+          const sentEl = tr.querySelector('.cell-sent');
+          if (sentEl) {
+            sentEl.innerHTML = `<span class="inline-block px-1 py-0.5 rounded border font-mono text-[9px] font-bold whitespace-nowrap ${sentClasses[r.sentTone]}">${r.sentiment}</span>`;
+          }
+        }
+
+        if (selectedUpdated) renderEvcPopover(selectedUpdated);
+
+        if (state.autoSort) {
+          wsEngine.autoSortCounter++;
+          if (wsEngine.autoSortCounter >= 7) {
+            wsEngine.autoSortCounter = 0;
+            const scroller = document.getElementById('screener-table-scroll');
+            const prevTop = scroller ? scroller.scrollTop : 0;
+            renderScreener(true);
+            if (scroller) scroller.scrollTop = prevTop;
+          }
+        }
+      }, 350);
+    }
+
+    // =========================================================================
+    // 4. DATA FETCHERS (0ms CACHE + 15-PAIR PARALLEL BATCHES + 3s TIMEOUT)
+    // =========================================================================
+    function setProgress(pct, label) {
+      const wrap = document.getElementById('progress-wrapper');
+      wrap.classList.remove('hidden');
+      document.getElementById('progress-bar').style.width = `${pct}%`;
+      document.getElementById('progress-label').textContent = label;
+      document.getElementById('progress-pct').textContent = `${pct}%`;
+      if (pct >= 100) setTimeout(() => wrap.classList.add('hidden'), 400);
+    }
+
+    function setFeedBadge(status, text) {
+      const badge = document.getElementById('feed-badge');
+      const dot = document.getElementById('feed-dot');
+      const txt = document.getElementById('feed-text');
+      txt.textContent = text;
+
+      if (status === 'LIVE') {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-50 text-[#16a34a] border border-emerald-200';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#16a34a] animate-pulse';
+      } else if (status === 'LOADING') {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-amber-50 text-amber-800 border border-amber-200';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping';
+      } else {
+        badge.className = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-rose-50 text-[#dc2626] border border-rose-200';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#dc2626]';
+      }
+    }
+
+    async function loadActiveUniverse(forceRefresh = false) {
+      const univ = state.universe;
+      const errBanner = document.getElementById('error-banner');
+      const spinner = document.getElementById('refresh-spinner');
+      errBanner.classList.add('hidden');
+
+      const cacheFresh = (Date.now() - (MARKET_CACHE_TS[univ] || 0)) < CACHE_TTL_MS;
+      if (!forceRefresh && state.cache[univ] && state.cache[univ].length > 0 && cacheFresh) {
+        setFeedBadge('LIVE', `${state.cache[univ].length} ${univ}`);
+        document.getElementById('progress-wrapper').classList.add('hidden');
+        renderScreener();
+        if (univ === 'CRYPTO' || univ === 'TOKEN') {
+          if (wsEngine.enabled) { connectOkxPublicWs(); connectOkxBusinessWs(); }
+        } else {
+          updateWsBadge('PAUSED', 'WS: OKX MODU');
+        }
+        return;
+      }
+
+      spinner.classList.add('animate-spin');
+      setFeedBadge('LOADING', `${univ}...`);
+
+      try {
+        if (univ === 'CRYPTO' || univ === 'TOKEN') {
+          await fetchAllOkxUniverse(univ);
+          if (wsEngine.enabled) { connectOkxPublicWs(); connectOkxBusinessWs(); }
+        } else if (univ === 'CFD') {
+          updateWsBadge('PAUSED', 'WS: OKX MODU');
+          await fetchBiquoteUniverse('CFD');
+        } else {
+          updateWsBadge('PAUSED', 'WS: OKX MODU');
+          await fetchBiquoteUniverse('STOCKS');
+        }
+        MARKET_CACHE_TS[univ] = Date.now();
+        await hydrateUserCustomSymbolsForUniverse(univ);
+      } catch (err) {
+        console.error(`Failed loading ${univ}:`, err);
+        spinner.classList.remove('animate-spin');
+        document.getElementById('progress-wrapper').classList.add('hidden');
+        setFeedBadge('ERROR', `${univ} HATA`);
+        errBanner.classList.remove('hidden');
+        document.getElementById('error-banner-msg').textContent = `${univ} veri kaynağına erişilemedi (${err.message}).`;
+        renderScreener();
+      }
+    }
+
+    async function fetchOkxJsonFast(url) {
+      const res = await fetchWithTimeout(url, 3000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    }
+
+    async function fetchAllOkxUniverse(target = 'CRYPTO') {
+      const profile = EVC_PROFILES[state.evcId];
+      setProgress(5, 'OKX pariteleri alınıyor...');
+
+      if (!state.okxTickers) {
+        const tickJson = await fetchOkxJsonFast('https://www.okx.com/api/v5/market/tickers?instType=SPOT');
+        if (!tickJson.data || !Array.isArray(tickJson.data)) throw new Error('OKX tickers yanıtı geçersiz');
+        state.okxTickers = tickJson.data
+          .filter(t => t.instId.endsWith('-USDT') && !/USDC|FDUSD|PYUSD|EUR/.test(t.instId))
+          .map(t => ({
+            symbol: t.instId,
+            base: t.instId.replace('-USDT', ''),
+            vol24Usd: parseFloat(t.volCcy24h) || 0,
+            last: parseFloat(t.last) || 0
+          }))
+          .filter(p => p.last > 0)
+          .sort((a, b) => b.vol24Usd - a.vol24Usd);
+      }
+
+      const isTok = p => isTokenizedBase(p.base);
+      const allPairs = state.okxTickers.filter(p => (target === 'TOKEN' ? isTok(p) : !isTok(p)));
+      if (!allPairs.length) throw new Error(`OKX ${target} listesi boş`);
+
+      setProgress(10, `OKX ${target}: 0 / ${allPairs.length}`);
+      let firstRenderDone = false;
+
+      const fetched = await runParallelBatches(
+        allPairs,
+        async pair => {
+          const [jsonE, jsonV] = await Promise.all([
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${profile.okxE}&limit=100`),
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${profile.okxV}&limit=180`)
+          ]);
+          if (!jsonE.data || jsonE.data.length < 12 || !jsonV.data || jsonV.data.length < 20) return null;
+
+          const eBars = jsonE.data.slice().reverse().map(r => ({
+            ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5],
+            quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
+          }));
+          const vBars = jsonV.data.slice().reverse().map(r => ({
+            ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5],
+            quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
+          }));
+          const cBars = aggregateCandles(vBars, profile.aggFactor);
+          const tok = isTok(pair);
+
+          const lastClose = vBars[vBars.length - 1]?.c || pair.last;
+          wsEngine.lastPrices.set(pair.symbol, lastClose);
+
+          return {
+            symbol: pair.symbol,
+            base: pair.base,
+            category: tok ? 'OKX XSTOCK' : 'OKX SPOT',
+            tvSymbol: tok ? tokenizedTvSymbol(pair.base) : `OKX:${pair.symbol.replace('-', '')}`,
+            isOtc: false,
+            eBars,
+            vBars,
+            cBars
+          };
+        },
+        15,
+        (done, total, partialResults) => {
+          const pct = Math.min(99, 10 + Math.round((done / total) * 89));
+          setProgress(pct, `OKX ${target}: ${done} / ${total}`);
+          // Progressive instant render as soon as first 15-20 pairs arrive
+          if (!firstRenderDone && partialResults.length >= 15) {
+            firstRenderDone = true;
+            state.cache[target] = partialResults.slice();
+            if (!state.selectedSymbol && partialResults[0]) {
+              selectSymbol(partialResults[0].symbol, true);
+            } else {
+              renderScreener();
+            }
+          }
+        }
+      );
+
+      if (!fetched.length) throw new Error(`OKX ${target} mum verisi alınamadı`);
+
+      state.cache[target] = fetched;
+      if (!state.selectedSymbol || !fetched.some(x => x.symbol === state.selectedSymbol)) {
+        selectSymbol(fetched[0].symbol, true);
+      } else {
+        renderScreener();
+      }
+      document.getElementById('refresh-spinner').classList.remove('animate-spin');
+      setProgress(100, `Hazır: ${fetched.length} parite`);
+      setFeedBadge('LIVE', `${fetched.length} ${target === 'TOKEN' ? 'TOKENİZE' : 'OKX'}`);
+    }
+
+    async function fetchSingleBiquoteAsset(item) {
+      const [res1h, res4h, res1d] = await Promise.all([
+        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1h&limit=168`, 3000),
+        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=4h&limit=180`, 3000),
+        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1d&limit=120`, 3000)
+      ]);
+
+      if (!res1h.ok || !res4h.ok || !res1d.ok) return null;
+      const [j1h, j4h, j1d] = await Promise.all([res1h.json(), res4h.json(), res1d.json()]);
+      if (!j1h.bars || j1h.bars.length < 15) return null;
+
+      const mapBars = arr => (arr || []).slice().reverse().map(b => ({
+        ts: new Date(b.openTime).getTime(),
+        o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close),
+        v: Number(b.volume) || 0,
+        quoteVol: (Number(b.volume) || 0) * Number(b.close)
+      })).filter(b => b.c > 0);
+
+      const bars1h = mapBars(j1h.bars);
+      const bars4h = mapBars(j4h.bars);
+      const bars1d = mapBars(j1d.bars);
+      if (bars1h.length < 15) return null;
+
+      return { symbol: item.symbol, base: item.symbol, category: item.cat, tvSymbol: item.tv, isOtc: item.isOtc, bars1h, bars4h, bars1d };
+    }
+
+    function applyEvcToBiquoteRaw(rawItem) {
+      const evc = state.evcId;
+      let eBars, vBars, cBars;
+      if (evc === '60H') {
+        eBars = rawItem.bars1h;
+        vBars = aggregateCandles(rawItem.bars1h, 6);
+        cBars = aggregateCandles(vBars, 10);
+      } else if (evc === '12H') {
+        eBars = rawItem.bars1h;
+        vBars = rawItem.bars4h.length >= 15 ? rawItem.bars4h : rawItem.bars1h;
+        cBars = aggregateCandles(vBars, 3);
+      } else {
+        eBars = rawItem.bars4h.length >= 15 ? rawItem.bars4h : rawItem.bars1h;
+        vBars = rawItem.bars1d.length >= 15 ? rawItem.bars1d : rawItem.bars4h;
+        cBars = aggregateCandles(vBars, 5);
+      }
+      return { symbol: rawItem.symbol, base: rawItem.base, category: rawItem.category, tvSymbol: rawItem.tvSymbol, isOtc: rawItem.isOtc, eBars, vBars, cBars };
+    }
+
+    async function fetchBiquoteUniverse(targetUniv) {
+      const list = targetUniv === 'CFD'
+        ? CFD_CATALOG.map(c => ({ ...c, isOtc: true }))
+        : US_STOCKS_CATALOG.map(sym => ({
+            symbol: sym,
+            cat: ['SPY', 'QQQ', 'IWM', 'GLD', 'SLV'].includes(sym) ? 'US ETF' : 'US EQUITY',
+            tv: ['SPY', 'QQQ', 'IWM', 'GLD', 'SLV'].includes(sym) ? `AMEX:${sym}` : `NASDAQ:${sym}`,
+            isOtc: true
+          }));
+
+      setProgress(10, `${targetUniv}: 0 / ${list.length}`);
+
+      const rawFetched = await runParallelBatches(
+        list,
+        item => fetchSingleBiquoteAsset(item),
+        15,
+        (done, total) => {
+          const pct = Math.min(99, 10 + Math.round((done / total) * 89));
+          setProgress(pct, `${targetUniv}: ${done} / ${total}`);
+        }
+      );
+
+      if (!rawFetched.length) throw new Error(`biquote.io ${targetUniv} verisi alınamadı`);
+
+      state.cache[targetUniv] = rawFetched;
+      if (!state.selectedSymbol || !rawFetched.some(x => x.symbol === state.selectedSymbol)) {
+        selectSymbol(rawFetched[0].symbol, true);
+      } else {
+        renderScreener();
+      }
+      document.getElementById('refresh-spinner').classList.remove('animate-spin');
+      setProgress(100, `Hazır: ${rawFetched.length} ${targetUniv}`);
+      setFeedBadge('LIVE', `${rawFetched.length} ${targetUniv}`);
+    }
+
+    async function hydrateUserCustomSymbolsForUniverse(univ) {
+      const list = (state.userCustomSymbols && state.userCustomSymbols[univ]) || [];
+      if (!list.length) return;
+      for (const sym of list) {
+        if ((state.cache[univ] || []).some(x => x.symbol === sym)) continue;
+        await addSymbolInternal(sym, univ, false);
+      }
+      renderScreener();
+    }
+
+    async function addSymbolInternal(raw, targetUnivHint = null, notify = true) {
+      const profile = EVC_PROFILES[state.evcId];
+      if (raw.includes('-')) {
+        try {
+          const [jsonE, jsonV] = await Promise.all([
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${raw}&bar=${profile.okxE}&limit=100`),
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${raw}&bar=${profile.okxV}&limit=180`)
+          ]);
+          if (!jsonE.data || jsonE.data.length < 10 || !jsonV.data || jsonV.data.length < 15) {
+            if (notify) showToast(`OKX üzerinde ${raw} bulunamadı`);
+            return false;
+          }
+          const eBars = jsonE.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
+          const vBars = jsonV.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
+          const entry = {
+            symbol: raw,
+            base: raw.split('-')[0],
+            category: 'OKX CUSTOM',
+            tvSymbol: `OKX:${raw.replace(/-/g, '')}`,
+            isOtc: false,
+            eBars,
+            vBars,
+            cBars: aggregateCandles(vBars, profile.aggFactor)
+          };
+          const dest = targetUnivHint === 'TOKEN' ? 'TOKEN' : 'CRYPTO';
+          state.cache[dest] = [entry, ...state.cache[dest].filter(x => x.symbol !== raw)];
+          if (!state.userCustomSymbols[dest].includes(raw)) {
+            state.userCustomSymbols[dest].push(raw);
+            persistCurrentUserData();
+          }
+          if (notify) {
+            state.universe = dest;
+            updateUniverseButtons();
+            selectSymbol(raw, true);
+            syncOkxTickerSubscriptions();
+            syncOkxSelectedCandleSubscriptions();
+            showToast(`${raw} hesabınıza eklendi!`);
+          }
+          return true;
+        } catch {
+          if (notify) showToast(`${raw} OKX çekimi başarısız`);
+          return false;
+        }
+      }
+
+      try {
+        const fetched = await fetchSingleBiquoteAsset({ symbol: raw, cat: 'CUSTOM', tv: raw, isOtc: true });
+        if (!fetched) {
+          if (notify) showToast(`biquote.io üzerinde ${raw} bulunamadı`);
+          return false;
+        }
+        const dest = targetUnivHint || (state.universe === 'CFD' ? 'CFD' : 'STOCKS');
+        state.cache[dest] = [fetched, ...state.cache[dest].filter(x => x.symbol !== raw)];
+        if (!state.userCustomSymbols[dest].includes(raw)) {
+          state.userCustomSymbols[dest].push(raw);
+          persistCurrentUserData();
+        }
+        if (notify) {
+          state.universe = dest;
+          updateUniverseButtons();
+          selectSymbol(raw, true);
+          showToast(`${raw} ${dest} listenize eklendi!`);
+        }
+        return true;
+      } catch {
+        if (notify) showToast(`${raw} çekimi başarısız`);
+        return false;
+      }
+    }
+
+    async function handleAddCustomSymbol(event) {
+      event.preventDefault();
+      const input = document.getElementById('custom-symbol-input');
+      const raw = input.value.trim().toUpperCase();
+      if (!raw) return;
+      input.value = '';
+      showToast(`${raw} çekiliyor...`);
+      await addSymbolInternal(raw, null, true);
+    }
+
+    // =========================================================================
+    // 5. MARKET EVALUATION & CYCLE CLASSIFICATION (S01 - S04)
+    // =========================================================================
+    function getActiveNormalizedAssets() {
+      if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
+        return state.cache[state.universe] || [];
+      }
+      return (state.cache[state.universe] || []).map(applyEvcToBiquoteRaw);
+    }
+
+    function evaluateAsset(asset) {
+      const profile = EVC_PROFILES[state.evcId];
+      const isLong = state.direction === 'LONG';
+      const vLookback = state.filters.directionalV.vLookback;
+      const eLookback = state.filters.bullishPushE.eLookback;
+
+      let avgDollarVol7d = 0;
+      if (!asset.isOtc) {
+        const barsFor7d = Math.min(asset.vBars.length, 7 * profile.volBarsPerDay);
+        const slice = asset.vBars.slice(-barsFor7d);
+        const sumUsd = slice.reduce((acc, b) => acc + (b.quoteVol || 0), 0);
+        const days = Math.max(1, barsFor7d / profile.volBarsPerDay);
+        avgDollarVol7d = (sumUsd / days) / 1_000_000;
+      }
+
+      const vWin = calcCandleWindow(asset.vBars, vLookback);
+      const eWin2 = calcCandleWindow(asset.eBars, 2);
+      const eWin8 = calcCandleWindow(asset.eBars, eLookback);
+
+      const vChangeAbs = vWin.absPct;
+      const vChangeDir = isLong ? vWin.bullExpPct : vWin.bearExpPct;
+      const eChangeAbs2 = eWin2.absPct;
+      const eChangeDir = isLong ? eWin8.bullExpPct : eWin8.bearExpPct;
+
+      const cStruct = analyzeStructure(asset.cBars, isLong);
+      const vStruct = analyzeStructure(asset.vBars, isLong);
+
+      const isS01 = cStruct.aligned && vStruct.aligned && vStruct.crosses50 <= 2 && eChangeDir >= 1.2 && vStruct.distFrom20Pct < 18;
+      const isS02 = cStruct.above50 && vStruct.coilSpreadPct <= 3.5 && vChangeAbs >= 6.0 && vStruct.distFrom20Pct < 10;
+      const isS03 = vStruct.aligned && vStruct.distFrom20Pct >= 14.0;
+      const isS04 = vStruct.crosses50 >= 2 && vChangeAbs < 10.0;
+
+      let sentiment = 'NEUTRAL', sentTone = 'slate';
+      if (isS01) { sentiment = isLong ? 'BULL S2' : 'BEAR S2'; sentTone = isLong ? 'emerald' : 'crimson'; }
+      else if (isS02) { sentiment = 'COIL S1'; sentTone = 'amber'; }
+      else if (isS03) { sentiment = 'EXTEND'; sentTone = 'blue'; }
+      else if (isS04) { sentiment = 'CHOP'; sentTone = 'slate'; }
+
+      return {
+        symbol: asset.symbol, base: asset.base, category: asset.category, tvSymbol: asset.tvSymbol, isOtc: asset.isOtc,
+        lastPrice: vWin.currentClose, avgDollarVol7d, volSortVal: asset.isOtc ? -1 : avgDollarVol7d,
+        vChangeAbs, vChangeDir, eChangeAbs2, eChangeDir, coilSpreadPct: vStruct.coilSpreadPct,
+        vWin, eWin2, eWin8, cStruct, vStruct, isS01, isS02, isS03, isS04, sentiment, sentTone,
+        cCount: asset.cBars.length, vCount: asset.vBars.length, eCount: asset.eBars.length
+      };
+    }
+
+    function passesUniverseSubfilter(row) {
+      if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
+        if (state.okxLiqFilter === '250K' && row.avgDollarVol7d < 0.25) return false;
+        if (state.okxLiqFilter === '5M' && row.avgDollarVol7d < 5.0) return false;
+      } else if (state.universe === 'CFD') {
+        if (state.cfdCatFilter !== 'ALL' && row.category !== state.cfdCatFilter) return false;
+      }
+      return true;
+    }
+
+    function passesParameterDeck(row) {
+      const f = state.filters;
+      if (f.liquidNames.active && !row.isOtc && row.avgDollarVol7d < f.liquidNames.minDollarVolM) return false;
+      if (f.strongMovers.active && row.vChangeAbs < f.strongMovers.min30AbsPct) return false;
+      if (f.directionalV.active && row.vChangeDir < f.directionalV.minVDirPct) return false;
+      if (f.bullishPushE.active && row.eChangeDir < f.bullishPushE.minEDirPct) return false;
+      if (f.coilCompression.active && row.coilSpreadPct > f.coilCompression.maxCoilPct) return false;
+      if (f.max50Cross.enabled && f.max50Cross.active && row.vStruct.crosses50 > f.max50Cross.maxCrosses) return false;
+      if (f.min2cAbs.enabled && f.min2cAbs.active && row.eChangeAbs2 < f.min2cAbs.min2cPct) return false;
+      if (f.emaAlignment.enabled && f.emaAlignment.active && !row.vStruct.emaStackStrict) return false;
+      return true;
+    }
+
+    // =========================================================================
+    // 6. DM CHARTS SYMBOL FORMATTER & IFRAME / FIXED WINDOW SYNC ENGINE
+    // =========================================================================
+    let dmWindowRef = null;
+    let lastSyncedDmSymbol = '';
+
+    function formatSymbolForDmCharts(rawSymbol) {
+      if (!rawSymbol) return 'BTCUSDT';
+      // Clean hyphens (e.g., BTC-USDT -> BTCUSDT, XCVNA-USDT -> XCVNAUSDT)
+      return rawSymbol.replace(/-/g, '').trim().toUpperCase();
+    }
+
+    function syncDmChartsWorkspace(rawSymbol) {
+      const dmSym = formatSymbolForDmCharts(rawSymbol);
+      if (!dmSym || dmSym === lastSyncedDmSymbol) return;
+      lastSyncedDmSymbol = dmSym;
+
+      const dmUrl = `/chart/?symbol=${encodeURIComponent(dmSym)}`;
+      const frame = document.getElementById('dmcharts-frame');
+      if (frame && frame.getAttribute('src') !== dmUrl) {
+        frame.src = dmUrl;
+      }
+
+      // Sync already-opened fixed DM Charts window without opening duplicate tabs
+      try {
+        if (dmWindowRef && !dmWindowRef.closed) {
+          dmWindowRef.location.href = dmUrl;
+        }
+      } catch {}
+    }
+
+    function openFixedDmWindow() {
+      const dmSym = formatSymbolForDmCharts(state.selectedSymbol || 'BTCUSDT');
+      const dmUrl = `/chart/?symbol=${encodeURIComponent(dmSym)}`;
+      copyTextSilent(dmSym);
+
+      try {
+        if (dmWindowRef && !dmWindowRef.closed) {
+          dmWindowRef.location.href = dmUrl;
+          dmWindowRef.focus();
+        } else {
+          dmWindowRef = window.open(dmUrl, 'chawies_dmcharts_window', 'width=1280,height=850');
+        }
+      } catch {
+        dmWindowRef = window.open(dmUrl, 'chawies_dmcharts_window', 'width=1280,height=850');
+      }
+      showToast(`DM Charts sabit pencere → ${dmSym}`);
+    }
+
+    function copySelectedDmSymbol() {
+      const dmSym = formatSymbolForDmCharts(state.selectedSymbol || 'BTCUSDT');
+      copyTextSilent(dmSym);
+      showToast(`Sembol kopyalandı: ${dmSym}`);
+    }
+
+    function copyTextSilent(text) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {}
+    }
+
+    // =========================================================================
+    // 7. UI RENDERING (COMPACT VERTICAL SCREENER + POPOVERS)
+    // =========================================================================
+    function formatPrice(p) {
+      if (!p || isNaN(p)) return '0.00';
+      if (p >= 1000) return p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      if (p >= 1) return p.toFixed(2);
+      if (p >= 0.01) return p.toFixed(4);
+      return p.toFixed(6);
+    }
+
+    function renderSubfilterPills() {
+      const container = document.getElementById('subfilter-pills');
+      if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
+        const opts = [
+          { id: 'ALL', label: 'ALL' },
+          { id: '250K', label: '>$250K' },
+          { id: '5M', label: '>$5M' }
+        ];
+        container.innerHTML = opts.map(o => `
+          <button onclick="setOkxLiqFilter('${o.id}')" class="px-1.5 py-0.5 rounded text-[9px] font-bold transition-all cursor-pointer ${
+            state.okxLiqFilter === o.id ? 'bg-[#0f172a] text-white' : 'bg-white text-slate-600 border border-[#e2e8f0] hover:text-[#0f172a]'
+          }">${o.label}</button>
+        `).join('');
+      } else if (state.universe === 'CFD') {
+        const cats = ['ALL', 'FX', 'INDICES', 'METALS & OIL', 'CRYPTO CFD'];
+        container.innerHTML = cats.map(c => `
+          <button onclick="setCfdCatFilter('${c}')" class="px-1.5 py-0.5 rounded text-[9px] font-bold transition-all cursor-pointer ${
+            state.cfdCatFilter === c ? 'bg-[#0f172a] text-white' : 'bg-white text-slate-600 border border-[#e2e8f0] hover:text-[#0f172a]'
+          }">${c === 'ALL' ? 'ALL' : c.split(' ')[0]}</button>
+        `).join('');
+      } else {
+        container.innerHTML = `<span class="px-1.5 py-0.5 rounded bg-white border border-[#e2e8f0] text-[9px] font-bold text-[#0f172a]">US EQUITIES</span>`;
+      }
+    }
+
+    function renderScreener(isAutoSortTick = false) {
+      const profile = EVC_PROFILES[state.evcId];
+      const isLong = state.direction === 'LONG';
+      const search = document.getElementById('ticker-search').value.trim().toUpperCase();
+
+      if (!isAutoSortTick) renderSubfilterPills();
+
+      document.getElementById('th-c-col').textContent = `${profile.cLabel} C`;
+      document.getElementById('th-v-col').textContent = `${profile.vLabel} V`;
+      document.getElementById('th-30abs').textContent = `${state.filters.directionalV.vLookback}C ABS`;
+      document.getElementById('th-30dir').textContent = `${state.filters.directionalV.vLookback}C ${isLong ? 'BULL' : 'BEAR'}`;
+      document.getElementById('th-2abs').textContent = `2C ABS`;
+      document.getElementById('th-8push').textContent = `${state.filters.bullishPushE.eLookback}C PUSH`;
+
+      const assets = getActiveNormalizedAssets();
+      const evaluated = assets.map(evaluateAsset);
+
+      const basePool = evaluated.filter(passesUniverseSubfilter);
+      document.getElementById('count-ALL').textContent = basePool.length;
+      document.getElementById('count-S01').textContent = basePool.filter(r => r.isS01).length;
+      document.getElementById('count-S02').textContent = basePool.filter(r => r.isS02).length;
+      document.getElementById('count-S03').textContent = basePool.filter(r => r.isS03).length;
+      document.getElementById('count-S04').textContent = basePool.filter(r => r.isS04).length;
+
+      let rows = basePool.filter(r => {
+        if (state.preset === 'S01' && !r.isS01) return false;
+        if (state.preset === 'S02' && !r.isS02) return false;
+        if (state.preset === 'S03' && !r.isS03) return false;
+        if (state.preset === 'S04' && !r.isS04) return false;
+        if (!passesParameterDeck(r)) return false;
+        if (search && !r.symbol.includes(search)) return false;
+        return true;
+      });
+
+      rows.sort((a, b) => {
+        const diff = a[state.sortCol] - b[state.sortCol];
+        return state.sortDir === 'asc' ? diff : -diff;
+      });
+
+      document.getElementById('row-counter').textContent = `${rows.length} / ${basePool.length}`;
+
+      if (!state.selectedSymbol && rows.length > 0) {
+        selectSymbol(rows[0].symbol, true);
+      }
+
+      const tbody = document.getElementById('screener-tbody');
+      if (!rows.length) {
+        tbody.innerHTML = `
+          <tr>
+            <td colspan="10" class="py-10 px-3 text-center">
+              <p class="text-xs font-bold text-[#0f172a]">Filtrelere uyan sembol yok</p>
+              <p class="text-[10px] text-slate-500 mt-1"><b>ALL</b> sekmesini seçin veya filtreleri gevşetin.</p>
+            </td>
+          </tr>
+        `;
+      } else {
+        const dirTextClass = isLong ? 'text-[#16a34a]' : 'text-[#dc2626]';
+        const sentClasses = {
+          emerald: 'bg-emerald-50 text-[#16a34a] border-emerald-200',
+          crimson: 'bg-rose-50 text-[#dc2626] border-rose-200',
+          amber: 'bg-amber-50 text-amber-700 border-amber-200',
+          blue: 'bg-blue-50 text-blue-700 border-blue-200',
+          slate: 'bg-slate-100 text-slate-600 border-slate-200'
+        };
+
+        tbody.innerHTML = rows.map(r => {
+          const isSelected = r.symbol === state.selectedSymbol;
+          const wl = state.watchlist.find(w => w.symbol === r.symbol);
+
+          const cBadge = r.cStruct.aligned
+            ? `<span class="px-1 py-0.5 rounded bg-emerald-50 text-[#16a34a] font-mono text-[9px] font-bold">ALIGN</span>`
+            : r.cStruct.above50
+              ? `<span class="px-1 py-0.5 rounded bg-amber-50 text-amber-700 font-mono text-[9px] font-bold">HOLD</span>`
+              : `<span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono text-[9px]">WEAK</span>`;
+
+          const vBadge = r.vStruct.aligned
+            ? `<span class="px-1 py-0.5 rounded bg-emerald-50 text-[#16a34a] font-mono text-[9px] font-bold">ALIGN</span>`
+            : r.vStruct.above50
+              ? `<span class="px-1 py-0.5 rounded bg-amber-50 text-amber-700 font-mono text-[9px] font-bold">HOLD</span>`
+              : `<span class="px-1 py-0.5 rounded bg-slate-100 text-slate-500 font-mono text-[9px]">CHOP</span>`;
+
+          return `
+            <tr data-symbol="${r.symbol}" onclick="selectSymbol('${r.symbol}')" class="cursor-pointer transition-colors ${
+              isSelected ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+            }">
+              <!-- SYMBOL + R/W/T -->
+              <td class="py-1.5 px-2 sticky left-0 ${isSelected ? 'bg-emerald-50' : 'bg-white'} z-10 border-r border-slate-100">
+                <div class="flex items-center gap-1.5">
+                  <div class="inline-flex items-center gap-0.5" onclick="event.stopPropagation()">
+                    <button onclick="toggleWatchlist('${r.symbol}', '${r.tvSymbol}', 'R')" class="w-3.5 h-3.5 rounded text-[8px] font-bold border cursor-pointer ${
+                      wl?.tag === 'R' ? 'bg-[#16a34a] text-white border-[#16a34a]' : 'bg-white text-slate-400 border-slate-200'
+                    }">R</button>
+                    <button onclick="toggleWatchlist('${r.symbol}', '${r.tvSymbol}', 'W')" class="w-3.5 h-3.5 rounded text-[8px] font-bold border cursor-pointer ${
+                      wl?.tag === 'W' ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-slate-400 border-slate-200'
+                    }">W</button>
+                    <button onclick="toggleWatchlist('${r.symbol}', '${r.tvSymbol}', 'T')" class="w-3.5 h-3.5 rounded text-[8px] font-bold border cursor-pointer ${
+                      wl?.tag === 'T' ? 'bg-[#0f172a] text-white border-[#0f172a]' : 'bg-white text-slate-400 border-slate-200'
+                    }">T</button>
+                  </div>
+                  <div class="min-w-0">
+                    <div class="font-mono font-bold text-[#0f172a] text-[11px] leading-tight truncate">${r.symbol}</div>
+                    <div class="cell-price font-mono text-[9px] text-slate-500 leading-tight">${r.isOtc ? formatPrice(r.lastPrice) : '$' + formatPrice(r.lastPrice)}</div>
+                  </div>
+                </div>
+              </td>
+
+              <!-- VOL / CAT -->
+              <td class="py-1.5 px-1.5 font-mono text-[10px] whitespace-nowrap">
+                ${r.isOtc
+                  ? `<span class="px-1 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[9px]">${r.category}</span>`
+                  : `<span class="font-bold text-[#0f172a]">$${r.avgDollarVol7d.toFixed(1)}M</span>`
+                }
+              </td>
+
+              <!-- C & V -->
+              <td class="cell-c-badge py-1.5 px-1.5">${cBadge}</td>
+              <td class="cell-v-badge py-1.5 px-1.5">${vBadge}</td>
+
+              <!-- 30C ABS -->
+              <td class="cell-v-abs py-1.5 px-1.5 font-mono">
+                <span class="font-bold text-[#16a34a]">${r.vChangeAbs.toFixed(1)}%</span>
+              </td>
+
+              <!-- 30C DIR -->
+              <td class="cell-v-dir py-1.5 px-1.5 font-mono">
+                <span class="font-bold ${dirTextClass}">${r.vChangeDir.toFixed(1)}%</span>
+              </td>
+
+              <!-- 2C ABS -->
+              <td class="cell-e-abs2 py-1.5 px-1.5 font-mono">
+                <span class="font-bold text-[#16a34a]">${r.eChangeAbs2.toFixed(1)}%</span>
+              </td>
+
+              <!-- 8C PUSH -->
+              <td class="cell-e-dir py-1.5 px-1.5 font-mono">
+                <span class="font-bold ${dirTextClass}">${r.eChangeDir.toFixed(1)}%</span>
+              </td>
+
+              <!-- COIL -->
+              <td class="cell-coil py-1.5 px-1.5 font-mono text-[10px] font-semibold ${r.coilSpreadPct <= 3.5 ? 'text-amber-700' : 'text-slate-600'}">
+                ${r.coilSpreadPct.toFixed(1)}%
+              </td>
+
+              <!-- SENT -->
+              <td class="cell-sent py-1.5 px-2">
+                <span class="inline-block px-1 py-0.5 rounded border font-mono text-[9px] font-bold whitespace-nowrap ${sentClasses[r.sentTone]}">
+                  ${r.sentiment}
+                </span>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+
+      if (!isAutoSortTick) {
+        const activeRow = evaluated.find(r => r.symbol === state.selectedSymbol) || rows[0] || evaluated[0];
+        if (activeRow) renderEvcPopover(activeRow);
+        renderParameterDeck();
+      }
+    }
+
+    function renderEvcPopover(r) {
+      const profile = EVC_PROFILES[state.evcId];
+      const isLong = state.direction === 'LONG';
+      document.getElementById('drawer-symbol').textContent = `${r.symbol} · ${formatPrice(r.lastPrice)} (${profile.label})`;
+      document.getElementById('drawer-tv-link').href = `https://www.tradingview.com/chart/?symbol=${encodeURIComponent(r.tvSymbol)}`;
+
+      let planText = '';
+      if (r.isS01) {
+        planText = `${profile.cLabel} (C) ve ${profile.vLabel} (V) ${isLong ? 'yükseliş' : 'düşüş'} yönünde hizalı. ${profile.eLabel} (E) üzerinde geri çekilme sonrası MMB kırılımında işlem ara.`;
+      } else if (r.isS02) {
+        planText = `${profile.vLabel} üzerinde EMA sıkışması (Coil: %${r.coilSpreadPct.toFixed(2)}). ${profile.eLabel} üzerinde taze 8-mum itkisi bekle.`;
+      } else if (r.isS03) {
+        planText = `20 EMA'dan %${r.vStruct.distFrom20Pct.toFixed(1)} uzaklaşmış (MMB3+ uzama). İz süren stop yönetimine odaklan.`;
+      } else {
+        planText = `50 SMA etrafında testere görünümü (${r.vStruct.crosses50} kesişim). Net impuls oluşana kadar bekle.`;
+      }
+
+      document.getElementById('drawer-body').innerHTML = `
+        <div class="p-2 rounded-lg bg-white border border-[#e2e8f0] text-[11px] text-[#0f172a] leading-snug">${planText}</div>
+        <div class="grid grid-cols-2 gap-1.5 font-mono text-[10px]">
+          <div class="p-1.5 rounded bg-white border border-[#e2e8f0]">
+            <div class="text-slate-400 font-bold">${profile.cLabel} (C)</div>
+            <div>20E: <b>${formatPrice(r.cStruct.ema20)}</b></div>
+            <div>50S: <b>${formatPrice(r.cStruct.sma50)}</b></div>
+          </div>
+          <div class="p-1.5 rounded bg-white border border-[#e2e8f0]">
+            <div class="text-slate-400 font-bold">${profile.vLabel} (V)</div>
+            <div>20E: <b>${formatPrice(r.vStruct.ema20)}</b></div>
+            <div>50S: <b>${formatPrice(r.vStruct.sma50)}</b></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderParameterDeck() {
+      const f = state.filters;
+      const profile = EVC_PROFILES[state.evcId];
+      const isLong = state.direction === 'LONG';
+
+      const cards = [
+        {
+          key: 'liquidNames', title: 'Liquid names (7D $M)', active: f.liquidNames.active,
+          inputHtml: `<input type="number" step="0.25" min="0" value="${f.liquidNames.minDollarVolM}" onchange="updateFilterField('liquidNames', 'minDollarVolM', this.value)" class="w-16 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        },
+        {
+          key: 'strongMovers', title: `Strong Movers (${f.directionalV.vLookback}C Abs %)`, active: f.strongMovers.active,
+          inputHtml: `<input type="number" step="1" min="0" value="${f.strongMovers.min30AbsPct}" onchange="updateFilterField('strongMovers', 'min30AbsPct', this.value)" class="w-16 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        },
+        {
+          key: 'directionalV', title: `${isLong ? 'Bull' : 'Bear'} V (${profile.vLabel} %)`, active: f.directionalV.active,
+          inputHtml: `<input type="number" step="0.5" min="0" value="${f.directionalV.minVDirPct}" onchange="updateFilterField('directionalV', 'minVDirPct', this.value)" class="w-16 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        },
+        {
+          key: 'bullishPushE', title: `${isLong ? 'Bull' : 'Bear'} E Push (${profile.eLabel} %)`, active: f.bullishPushE.active,
+          inputHtml: `<input type="number" step="0.25" min="0" value="${f.bullishPushE.minEDirPct}" onchange="updateFilterField('bullishPushE', 'minEDirPct', this.value)" class="w-16 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        },
+        {
+          key: 'coilCompression', title: 'Stage 1 EMA Coil (Max %)', active: f.coilCompression.active,
+          inputHtml: `<input type="number" step="0.25" min="0.2" value="${f.coilCompression.maxCoilPct}" onchange="updateFilterField('coilCompression', 'maxCoilPct', this.value)" class="w-16 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        }
+      ];
+
+      if (f.max50Cross.enabled) {
+        cards.push({
+          key: 'max50Cross', title: 'Max 50 SMA Crosses', active: f.max50Cross.active,
+          inputHtml: `<input type="number" step="1" min="0" max="15" value="${f.max50Cross.maxCrosses}" onchange="updateFilterField('max50Cross', 'maxCrosses', this.value)" class="w-14 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        });
+      }
+      if (f.min2cAbs.enabled) {
+        cards.push({
+          key: 'min2cAbs', title: 'Min 2C Spark %', active: f.min2cAbs.active,
+          inputHtml: `<input type="number" step="0.2" min="0" value="${f.min2cAbs.min2cPct}" onchange="updateFilterField('min2cAbs', 'min2cPct', this.value)" class="w-14 px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white border border-[#e2e8f0] rounded" />`
+        });
+      }
+      if (f.emaAlignment.enabled) {
+        cards.push({
+          key: 'emaAlignment', title: 'Strict EMA Stack (5>10>20)', active: f.emaAlignment.active,
+          inputHtml: `<span class="text-[9px] font-mono text-[#16a34a] font-bold">ON</span>`
+        });
+      }
+
+      document.getElementById('parameter-deck').innerHTML = cards.map(c => `
+        <div class="px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 ${c.active ? 'bg-white border-slate-400' : 'bg-white/60 border-[#e2e8f0] opacity-75'}">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <button onclick="toggleFilterCard('${c.key}')" class="w-7 h-4 rounded-full transition-colors p-0.5 shrink-0 cursor-pointer ${c.active ? 'bg-[#16a34a]' : 'bg-slate-300'}">
+              <span class="block w-3 h-3 rounded-full bg-white transition-transform ${c.active ? 'translate-x-3' : 'translate-x-0'}"></span>
+            </button>
+            <span class="text-[10px] font-bold text-[#0f172a] truncate">${c.title}</span>
+          </div>
+          ${c.inputHtml}
+        </div>
+      `).join('');
+    }
+
+    // =========================================================================
+    // 8. USER ACTIONS, POPOVERS & PER-UID WATCHLIST PERSISTENCE
+    // =========================================================================
+    function toggleLeftPopover(id) {
+      ['watchlist-popover', 'filters-popover', 'evc-popover'].forEach(pid => {
+        const el = document.getElementById(pid);
+        if (!el) return;
+        if (pid === id) el.classList.toggle('hidden');
+        else el.classList.add('hidden');
+      });
+    }
+
+    function updateUniverseButtons() {
+      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach(u => {
+        const btn = document.getElementById(`univ-btn-${u}`);
+        if (!btn) return;
+        btn.className = u === state.universe
+          ? 'px-2 py-1 rounded-md text-[11px] font-bold transition-all bg-[#0f172a] text-white shadow-2xs cursor-pointer'
+          : 'px-2 py-1 rounded-md text-[11px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer';
+      });
+    }
+
+    function switchUniverse(univ) {
+      if (state.universe === univ) return;
+      state.universe = univ;
+      state.selectedSymbol = null;
+      persistCurrentUserData();
+      updateUniverseButtons();
+      loadActiveUniverse(false);
+    }
+
+    function setEvcProfile(evcId) {
+      if (state.evcId === evcId) return;
+      state.evcId = evcId;
+      persistCurrentUserData();
+      ['60H', '12H', '1W'].forEach(id => {
+        const btn = document.getElementById(`evc-btn-${id}`);
+        if (!btn) return;
+        btn.className = id === evcId
+          ? 'px-1.5 py-1 rounded-md text-[10px] font-mono font-bold transition-all bg-white text-[#0f172a] shadow-2xs cursor-pointer'
+          : 'px-1.5 py-1 rounded-md text-[10px] font-mono font-semibold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer';
+      });
+      if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
+        state.cache.CRYPTO = [];
+        state.cache.TOKEN = [];
+        MARKET_CACHE_TS.CRYPTO = 0;
+        MARKET_CACHE_TS.TOKEN = 0;
+        loadActiveUniverse(true);
+      } else {
+        renderScreener();
+      }
+    }
+
+    function syncDirectionButtonsUI() {
+      const dir = state.direction;
+      document.getElementById('dir-btn-LONG').className = dir === 'LONG'
+        ? 'px-2 py-1 rounded-md text-[10px] font-bold transition-all bg-[#16a34a] text-white cursor-pointer'
+        : 'px-2 py-1 rounded-md text-[10px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer';
+      document.getElementById('dir-btn-SHORT').className = dir === 'SHORT'
+        ? 'px-2 py-1 rounded-md text-[10px] font-bold transition-all bg-[#dc2626] text-white cursor-pointer'
+        : 'px-2 py-1 rounded-md text-[10px] font-bold transition-all text-slate-600 hover:text-[#0f172a] cursor-pointer';
+    }
+
+    function setDirection(dir) {
+      if (state.direction === dir) return;
+      state.direction = dir;
+      persistCurrentUserData();
+      syncDirectionButtonsUI();
+      renderScreener();
+    }
+
+    function syncPresetButtonsUI() {
+      document.querySelectorAll('.preset-btn').forEach(btn => {
+        btn.className = 'preset-btn px-2 py-1 rounded-md border border-[#e2e8f0] bg-white text-[#0f172a] text-[10px] font-bold whitespace-nowrap cursor-pointer';
+      });
+      const activeBtn = document.getElementById(`preset-${state.preset}`);
+      if (activeBtn) {
+        activeBtn.className = 'preset-btn px-2 py-1 rounded-md border text-[10px] font-bold whitespace-nowrap bg-[#0f172a] text-white border-[#0f172a] cursor-pointer';
+      }
+    }
+
+    function selectPreset(presetId) {
+      state.preset = presetId;
+      persistCurrentUserData();
+      syncPresetButtonsUI();
+      renderScreener();
+    }
+
+    function setOkxLiqFilter(val) {
+      state.okxLiqFilter = val;
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function setCfdCatFilter(cat) {
+      state.cfdCatFilter = cat;
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function toggleSort(col) {
+      if (state.sortCol === col) state.sortDir = state.sortDir === 'desc' ? 'asc' : 'desc';
+      else { state.sortCol = col; state.sortDir = 'desc'; }
+      ['volSortVal', 'vChangeAbs', 'vChangeDir', 'eChangeAbs2', 'eChangeDir', 'coilSpreadPct'].forEach(c => {
+        const el = document.getElementById(`sort-arrow-${c}`);
+        if (el) el.textContent = c === state.sortCol ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
+      });
+      renderScreener();
+    }
+
+    function toggleFilterCard(key) {
+      state.filters[key].active = !state.filters[key].active;
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function updateFilterField(key, field, raw) {
+      const val = parseFloat(raw);
+      if (isNaN(val)) return;
+      state.filters[key][field] = val;
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function enableExtraFilter(key) {
+      state.filters[key].enabled = true;
+      state.filters[key].active = true;
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function resetAllFilters() {
+      state.filters = getDefaultUserData().preferences.filters;
+      persistCurrentUserData();
+      selectPreset('ALL');
+      showToast('Filtreler sıfırlandı');
+    }
+
+    function selectSymbol(symbol, skipReRender = false) {
+      state.selectedSymbol = symbol;
+      syncDmChartsWorkspace(symbol);
+      syncOkxSelectedCandleSubscriptions();
+      if (!skipReRender) renderScreener();
+    }
+
+    function toggleWatchlist(symbol, tvSymbol, tag) {
+      const idx = state.watchlist.findIndex(w => w.symbol === symbol);
+      if (idx > -1) {
+        if (state.watchlist[idx].tag === tag) state.watchlist.splice(idx, 1);
+        else state.watchlist[idx].tag = tag;
+      } else {
+        state.watchlist.push({ symbol, tvSymbol, tag });
+      }
+      persistCurrentUserData();
+      syncOkxSelectedCandleSubscriptions();
+      renderSidebarWatchlist();
+      renderScreener();
+    }
+
+    function renderSidebarWatchlist() {
+      const badge = document.getElementById('wl-count-badge');
+      if (badge) badge.textContent = state.watchlist.length;
+
+      const el = document.getElementById('sidebar-watchlist');
+      if (!el) return;
+      if (!state.watchlist.length) {
+        el.innerHTML = `<span class="text-[10px] text-slate-400">Satırlardan R, W veya T seçerek kişisel listenize ekleyin.</span>`;
+        return;
+      }
+      const badgeStyles = { R: 'bg-[#16a34a] text-white', W: 'bg-amber-500 text-white', T: 'bg-[#0f172a] text-white' };
+      el.innerHTML = state.watchlist.map(w => `
+        <div onclick="selectSymbol('${w.symbol}')" class="flex items-center justify-between px-2 py-1 rounded bg-white border border-[#e2e8f0] cursor-pointer hover:bg-slate-50">
+          <span class="font-mono font-bold text-[10px] text-[#0f172a]">${w.symbol}</span>
+          <div class="flex items-center gap-1" onclick="event.stopPropagation()">
+            <span class="px-1.5 py-0.2 rounded text-[9px] font-bold ${badgeStyles[w.tag]}">${w.tag}</span>
+            <button onclick="toggleWatchlist('${w.symbol}', '${w.tvSymbol}', '${w.tag}')" class="text-slate-400 hover:text-[#dc2626] font-bold cursor-pointer">×</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function exportWatchlist() {
+      let list = state.watchlist.map(w => w.tvSymbol);
+      if (!list.length) {
+        const current = getActiveNormalizedAssets().map(evaluateAsset).filter(passesUniverseSubfilter).filter(passesParameterDeck);
+        if (!current.length) { showToast('Dışa aktarılacak sembol yok'); return; }
+        list = current.slice(0, 30).map(r => r.tvSymbol);
+      }
+      copyTextSilent(list.join(','));
+      showToast(`${list.length} TradingView sembolü panoya kopyalandı!`);
+    }
+
+    function toggleGuideModal(show) {
+      const modal = document.getElementById('guide-modal');
+      if (show) modal.classList.remove('hidden');
+      else modal.classList.add('hidden');
+    }
+
+    function showToast(msg) {
+      const container = document.getElementById('toast-container');
+      const div = document.createElement('div');
+      div.className = 'bg-[#0f172a] text-white px-3 py-1.5 rounded-lg shadow-lg text-[11px] font-semibold transition-all opacity-0 translate-y-2 border border-slate-700';
+      div.textContent = msg;
+      container.appendChild(div);
+      requestAnimationFrame(() => div.classList.remove('opacity-0', 'translate-y-2'));
+      setTimeout(() => {
+        div.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(() => div.remove(), 220);
+      }, 2200);
+    }
+
+    window.addEventListener('beforeunload', () => {
+      persistCurrentUserData();
+      disconnectAllWs();
+    });
+  </script>
+</body>
+</html>
