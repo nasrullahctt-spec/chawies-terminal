@@ -6,25 +6,38 @@
   window.addEventListener("DOMContentLoaded", function () {
     var box = document.createElement("div");
     box.id = "clerk-auth-box";
-    box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:999999;background:#09090b;display:flex;align-items:center;justify-content:center;";
+    box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:999999;background:#09090b;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;";
+    box.innerHTML = "<div id='clerk-mount'>Giriş ekranı yükleniyor...</div>";
     document.body.appendChild(box);
 
-    var p = ["https://", "unpkg", ".com/", "@clerk/", "clerk-js@6/", "dist/", "clerk.browser.js"];
+    var p = ["https://", "cdn.jsdelivr", ".net/npm/", "@clerk/", "clerk-js@6/", "dist/", "clerk.browser.js"];
     var s = document.createElement("script");
     s.setAttribute("data-clerk-publishable-key", "pk_test_aHVtYmxlLXNhbG1vbi0xODc4LmNsZXJrLmFjY291bnRzLmRldiQ");
     s.crossOrigin = "anonymous";
     s.src = p.join("");
     s.onload = async function () {
-      await window.Clerk.load();
-      var appShell = document.getElementById("app-shell");
-      if (!window.Clerk.user) {
-        if (appShell) appShell.classList.add("hidden");
-        window.Clerk.mountSignIn(box);
-      } else {
-        box.remove();
-        if (appShell) appShell.classList.remove("hidden");
+      try {
+        await window.Clerk.load();
+        var appShell = document.getElementById("app-shell");
+        if (!window.Clerk.user) {
+          if (appShell) appShell.classList.add("hidden");
+          var mountEl = document.getElementById("clerk-mount");
+          mountEl.innerHTML = "";
+          window.Clerk.mountSignIn(mountEl);
+        } else {
+          box.remove();
+          if (appShell) appShell.classList.remove("hidden");
+        }
+      } catch (err) {
+        document.getElementById("clerk-mount").innerText = "Hata: " + err.message;
       }
     };
+    s.onerror = function () {
+      document.getElementById("clerk-mount").innerText = "Clerk script yüklenemedi!";
+    };
+    document.head.appendChild(s);
+  });
+</script>
     document.head.appendChild(s);
   });
 </script>
