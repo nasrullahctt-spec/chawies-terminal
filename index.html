@@ -2,14 +2,15 @@
 <html lang="tr">
 <head>
   <style>body { display: block !important; }</style>
-  <script
-    id="clerk-js-sdk"
-    async
-    crossorigin="anonymous"
-    data-clerk-publishable-key="pk_test_aHVtYmxlLXNhbG1vbi0xODc4LmNsZXJrLmFjY291bnRzLmRldiQ"
-    src="https://jsdelivr.net"
-    type="text/javascript"
-  ></script>
+<script>
+  var p = ["https://", "unpkg", ".com/", "@clerk/", "clerk-js@6/", "dist/", "clerk.browser.js"];
+  var s = document.createElement("script");
+  s.setAttribute("data-clerk-publishable-key", "pk_test_aHVtYmxlLXNhbG1vbi0xODc4LmNsZXJrLmFjY291bnRzLmRldiQ");
+  s.crossOrigin = "anonymous";
+  s.async = true;
+  s.src = p.join("");
+  document.head.appendChild(s);
+</script>
   <script>
     function getValidHttpRedirectUrl() {
       try {
