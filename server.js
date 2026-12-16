@@ -8,10 +8,18 @@ app.use('/chart', createProxyMiddleware({
   target: 'https://dmcharts.com',
   changeOrigin: true,
   cookieDomainRewrite: "",
+  secure: false,
   pathRewrite: { '^/chart': '' },
+  onProxyReq: function (proxyReq) {
+    proxyReq.setHeader('Origin', 'https://dmcharts.com');
+    proxyReq.setHeader('Referer', 'https://dmcharts.com');
+  },
   onProxyRes: function (proxyRes) {
     delete proxyRes.headers['x-frame-options'];
     delete proxyRes.headers['content-security-policy'];
+    if (proxyRes.headers['location']) {
+      proxyRes.headers['location'] = proxyRes.headers['location'].replace('https://dmcharts.com', '/chart');
+    }
   }
 }));
 
