@@ -7,7 +7,7 @@
     var box = document.createElement("div");
     box.id = "clerk-auth-box";
     box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:999999;background:#09090b;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;";
-    box.innerHTML = "<h2 style='margin:0;font-size:20px;'>CHAWIES SCREENER</h2><button id='google-login-btn' style='padding:12px 24px;font-size:15px;font-weight:bold;background:#fff;color:#000;border:none;border-radius:8px;cursor:pointer;'>Yükleniyor...</button>";
+    box.innerHTML = "<h2 style='margin:0;font-size:20px;'>CHAWIES SCREENER</h2><button id='google-login-btn' style='padding:12px 24px;font-size:15px;font-weight:bold;background:#fff;color:#000;border:none;border-radius:8px;cursor:pointer;'>Kontrol ediliyor...</button>";
     document.body.appendChild(box);
 
     var p = ["https://", "cdn.jsdelivr", ".net/npm/", "@clerk/", "clerk-js@6/", "dist/", "clerk.browser.js"];
@@ -17,6 +17,9 @@
     s.src = p.join("");
     s.onload = async function () {
       await window.Clerk.load();
+      if (window.location.hash.includes("sso-callback") || window.location.search.includes("__clerk")) {
+        await window.Clerk.handleRedirectCallback();
+      }
       var appShell = document.getElementById("app-shell");
       if (!window.Clerk.user) {
         if (appShell) appShell.classList.add("hidden");
@@ -25,8 +28,9 @@
         btn.onclick = function () {
           window.Clerk.client.signIn.authenticateWithRedirect({
             strategy: "oauth_google",
-            redirectUrl: window.location.href,
-            redirectUrlComplete: window.location.href
+            redirectUrl: window.location.origin + "/#sso-callback",
+            redirectUrlComplete: window.location.origin,
+            continueSignUp: true
           });
         };
       } else {
