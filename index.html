@@ -6,8 +6,8 @@
   window.addEventListener("DOMContentLoaded", function () {
     var box = document.createElement("div");
     box.id = "clerk-auth-box";
-    box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:999999;background:#09090b;color:#fff;font-family:sans-serif;display:flex;align-items:center;justify-content:center;";
-    box.innerHTML = "<div id='clerk-mount'>Giriş ekranı yükleniyor...</div>";
+    box.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:999999;background:#09090b;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;";
+    box.innerHTML = "<h2 style='margin:0;font-size:20px;'>CHAWIES SCREENER</h2><button id='google-login-btn' style='padding:12px 24px;font-size:15px;font-weight:bold;background:#fff;color:#000;border:none;border-radius:8px;cursor:pointer;'>Yükleniyor...</button>";
     document.body.appendChild(box);
 
     var p = ["https://", "cdn.jsdelivr", ".net/npm/", "@clerk/", "clerk-js@6/", "dist/", "clerk.browser.js"];
@@ -16,24 +16,23 @@
     s.crossOrigin = "anonymous";
     s.src = p.join("");
     s.onload = async function () {
-      try {
-        await window.Clerk.load();
-        var appShell = document.getElementById("app-shell");
-        if (!window.Clerk.user) {
-          if (appShell) appShell.classList.add("hidden");
-          var mountEl = document.getElementById("clerk-mount");
-          mountEl.innerHTML = "";
-          window.Clerk.mountSignIn(mountEl);
-        } else {
-          box.remove();
-          if (appShell) appShell.classList.remove("hidden");
-        }
-      } catch (err) {
-        document.getElementById("clerk-mount").innerText = "Hata: " + err.message;
+      await window.Clerk.load();
+      var appShell = document.getElementById("app-shell");
+      if (!window.Clerk.user) {
+        if (appShell) appShell.classList.add("hidden");
+        var btn = document.getElementById("google-login-btn");
+        btn.innerText = "Google ile Giriş Yap";
+        btn.onclick = function () {
+          window.Clerk.client.signIn.authenticateWithRedirect({
+            strategy: "oauth_google",
+            redirectUrl: window.location.href,
+            redirectUrlComplete: window.location.href
+          });
+        };
+      } else {
+        box.remove();
+        if (appShell) appShell.classList.remove("hidden");
       }
-    };
-    s.onerror = function () {
-      document.getElementById("clerk-mount").innerText = "Clerk script yüklenemedi!";
     };
     document.head.appendChild(s);
   });
