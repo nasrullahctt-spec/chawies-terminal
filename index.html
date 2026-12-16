@@ -2475,3 +2475,16 @@
   </script>
 </body>
 </html>
+<script>
+  window.addEventListener("load", async function () {
+    document.body.style.display = "block";
+    await Clerk.load();
+    const appShell = document.getElementById("app-shell");
+    if (!Clerk.user) {
+      if (appShell) appShell.classList.add("hidden");
+      Clerk.openSignIn({ redirectUrl: window.location.href });
+    } else {
+      if (appShell) appShell.classList.remove("hidden");
+    }
+  });
+</script>
