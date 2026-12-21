@@ -281,7 +281,6 @@
       position: relative;
       z-index: 30;
     }
-    /* Dual slider overlay pointer-events fix */
     input[type="range"].dual-thumb {
       pointer-events: none;
     }
@@ -302,7 +301,7 @@
   <div id="toast-container" class="fixed bottom-12 lg:bottom-8 right-3 z-[120] flex flex-col gap-1.5 pointer-events-none"></div>
 
   <!-- Dinamik S01-S04 Hover Tooltip -->
-  <div id="evc-hover-tooltip" class="hidden fixed z-[110] pointer-events-none max-w-[275px] bg-[#171c29] border border-[#2a3246] rounded-[3px] px-2.5 py-2 shadow-2xl text-[11px] leading-snug text-ziks-text"></div>
+  <div id="evc-hover-tooltip" class="hidden fixed z-[110] pointer-events-none max-w-[285px] bg-[#171c29] border border-[#2a3246] rounded-[3px] px-2.5 py-2 shadow-2xl text-[11px] leading-snug text-ziks-text"></div>
 
   <!-- ======================================================================= -->
   <!-- ÖZEL ONAY / METİN GİRİŞ MODALI (Watchlist & Screener Yönetimi)          -->
@@ -368,13 +367,14 @@
         </div>
       </div>
 
-      <!-- ORTA-SOL GRUP: H | M | L Vade Seçici + E | V | C Çipleri + Özel TF Popover -->
+      <!-- ORTA-SOL GRUP: H | M | L | S Vade Seçici + E | V | C Çipleri + Özel TF Popover -->
       <div class="hidden md:flex items-center gap-1.5 shrink-0 relative">
-        <!-- H | M | L Segmented Control -->
+        <!-- H | M | L | S Segmented Control -->
         <div class="inline-flex items-center bg-ziks-bg border border-ziks-border rounded-[3px] p-0.5">
-          <button type="button" id="horizon-btn-H" onclick="setActiveHorizon('H')" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">H</button>
-          <button type="button" id="horizon-btn-M" onclick="setActiveHorizon('M')" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white transition cursor-pointer">M</button>
-          <button type="button" id="horizon-btn-L" onclick="setActiveHorizon('L')" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">L</button>
+          <button type="button" id="horizon-btn-H" onclick="setActiveHorizon('H')" title="High (E:1h · V:6h · C:60h)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">H</button>
+          <button type="button" id="horizon-btn-M" onclick="setActiveHorizon('M')" title="Medium (E:15m · V:90m · C:15h)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white transition cursor-pointer">M</button>
+          <button type="button" id="horizon-btn-L" onclick="setActiveHorizon('L')" title="Low (E:5m · V:30m · C:5h)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">L</button>
+          <button type="button" id="horizon-btn-S" onclick="setActiveHorizon('S')" title="Stocks Session (E:65m · V:1D · C:1W)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">S</button>
         </div>
 
         <!-- E | V | C Zaman Dilimi Çipleri -->
@@ -395,7 +395,7 @@
           type="button"
           id="tf-editor-trigger"
           onclick="toggleTfEditorPopover(event)"
-          title="Aktif Horizon (H/M/L) E-V-C Zaman Dilimlerini Özelleştir"
+          title="Aktif Horizon (H/M/L/S) E-V-C Zaman Dilimlerini Özelleştir"
           class="h-[24px] px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-ziks-muted hover:text-white flex items-center justify-center transition cursor-pointer"
         >
           <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -416,7 +416,7 @@
           <!-- E / V / C Sekmeleri -->
           <div class="grid grid-cols-3 gap-1 bg-ziks-bg p-0.5 rounded-[3px] border border-ziks-border mb-2.5">
             <button type="button" id="tf-tab-E" onclick="setTfEditorTab('E')" class="py-1 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer">E (Entry)</button>
-            <button type="button" id="tf-tab-V" onclick="setTfEditorTab('V')" class="py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">V (Velocity)</button>
+            <button type="button" id="tf-tab-V" onclick="setTfEditorTab('V')" class="py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">V (Validation)</button>
             <button type="button" id="tf-tab-C" onclick="setTfEditorTab('C')" class="py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">C (Context)</button>
           </div>
 
@@ -441,7 +441,7 @@
             <input
               id="tf-custom-input"
               type="text"
-              placeholder="Özel (65m, 90m, 5h, 60h, 2d)"
+              placeholder="Özel (65m, 90m, 5h, 60h, 1D, 1W)"
               class="flex-1 h-[26px] px-2 bg-ziks-bg border border-ziks-borderLight focus:border-[#2962ff] rounded-[3px] font-mono text-[11px] text-white placeholder-ziks-muted focus:outline-none"
             />
             <button type="submit" class="h-[26px] px-2.5 rounded-[3px] bg-[#2962ff] hover:bg-[#1e53e5] text-[10px] font-bold text-white cursor-pointer">Uygula</button>
@@ -579,19 +579,19 @@
     </div>
 
     <!-- ===================================================================== -->
-    <!-- 2. ANA ÇALIŞMA ALANI: SOL KENAR PANELİ (285px) + SAĞ ÇOKLU GRAFİK     -->
+    <!-- 2. ANA ÇALIŞMA ALANI: SOL KENAR PANELİ (290px) + SAĞ ÇOKLU GRAFİK     -->
     <!-- ===================================================================== -->
     <main id="terminal-workspace" class="flex-1 flex flex-col lg:flex-row overflow-hidden relative pb-11 lg:pb-0">
 
       <!-- =================================================================== -->
-      <!-- SOL KENAR PANELİ (285px): WATCHLIST & ADR21 NORMALIZED SCREENER     -->
+      <!-- SOL KENAR PANELİ (290px): WATCHLIST & DİNAMİK E-V-C SCREENER        -->
       <!-- =================================================================== -->
-      <aside id="left-sidebar" class="w-full lg:w-[285px] h-full bg-ziks-panel border-r border-ziks-border flex flex-col shrink-0 z-20 overflow-hidden">
+      <aside id="left-sidebar" class="w-full lg:w-[290px] h-full bg-ziks-panel border-r border-ziks-border flex flex-col shrink-0 z-20 overflow-hidden">
 
         <!-- ================================================================= -->
         <!-- ÜST YARI: WATCHLIST                                               -->
         <!-- ================================================================= -->
-        <section id="watchlist-panel" class="flex-1 lg:flex-none lg:h-[40%] min-h-[165px] flex flex-col border-b border-ziks-border relative overflow-hidden">
+        <section id="watchlist-panel" class="flex-1 lg:flex-none lg:h-[38%] min-h-[160px] flex flex-col border-b border-ziks-border relative overflow-hidden">
           <!-- Watchlist Üst Bar -->
           <div class="h-[28px] px-2 bg-ziks-panel border-b border-ziks-border flex items-center justify-between gap-1 shrink-0">
             <!-- Liste Adı Dropdown -->
@@ -696,7 +696,7 @@
         </section>
 
         <!-- ================================================================= -->
-        <!-- ALT YARI: ADR 21 NORMALIZED SCREENER & SYSTEM 1–4                 -->
+        <!-- ALT YARI: DİNAMİK E-V-C & ADR_V NORMALIZED SCREENER               -->
         <!-- ================================================================= -->
         <section id="screener-panel" class="flex-1 flex flex-col min-h-[260px] relative overflow-hidden bg-ziks-panel">
 
@@ -723,33 +723,33 @@
                 </button>
 
                 <!-- Markets & My Screeners Açılır Menüsü -->
-                <div id="screener-source-menu" class="hidden absolute right-0 top-full mt-1 w-56 bg-ziks-elevated border border-ziks-borderLight rounded-[3px] shadow-2xl py-1 z-50 text-[11px] text-ziks-text">
-                  <div class="px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-ziks-muted">MARKETS (ADR 21 PROFİLLERİ)</div>
+                <div id="screener-source-menu" class="hidden absolute right-0 top-full mt-1 w-60 bg-ziks-elevated border border-ziks-borderLight rounded-[3px] shadow-2xl py-1 z-50 text-[11px] text-ziks-text">
+                  <div class="px-2.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-ziks-muted">MARKETS (ADR_V PROFİLLERİ)</div>
                   <button type="button" onclick="selectScreenerSource('CRYPTO')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
                     <div>
                       <span>CRYPTO</span>
-                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">ADR ≥ 3.0%</span>
+                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">OKX Spot</span>
                     </div>
                     <span id="scr-check-CRYPTO" class="text-[#089981] font-bold">✓</span>
                   </button>
                   <button type="button" onclick="selectScreenerSource('TOKEN')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
                     <div>
                       <span>TOKENİZE</span>
-                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">ADR ≥ 2.0%</span>
+                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">OKX xStocks</span>
                     </div>
                     <span id="scr-check-TOKEN" class="hidden text-[#089981] font-bold">✓</span>
                   </button>
                   <button type="button" onclick="selectScreenerSource('CFD')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
                     <div>
                       <span>FOREX</span>
-                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">ADR ≥ 0.4%</span>
+                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">FX &amp; Metals</span>
                     </div>
                     <span id="scr-check-CFD" class="hidden text-[#089981] font-bold">✓</span>
                   </button>
                   <button type="button" onclick="selectScreenerSource('STOCKS')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
                     <div>
                       <span>STOCKS</span>
-                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">ADR ≥ 2.0%</span>
+                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">Alpaca/IEX · OKX.P</span>
                     </div>
                     <span id="scr-check-STOCKS" class="hidden text-[#089981] font-bold">✓</span>
                   </button>
@@ -838,22 +838,22 @@
             </div>
           </div>
 
-          <!-- Sıkı Screener Tablosu: SYMBOL | F1 (120) | F2 (40) | F3 (10) -->
+          <!-- Sıkı Screener Tablosu: SYMBOL (ADR_V) | F1 (C) | F2 (V) | F3 (E) -->
           <div id="screener-table-scroll" class="flex-1 min-h-0 overflow-auto">
             <table class="w-full text-left border-collapse">
               <thead class="sticky top-0 z-10 bg-ziks-bg border-b border-ziks-border text-[9px] font-semibold uppercase tracking-wider text-ziks-muted select-none">
                 <tr>
-                  <th class="py-1 px-2 sticky left-0 bg-ziks-bg z-20 cursor-pointer hover:text-white" onclick="toggleSort('compositeAdrScore')" title="Bileşik ADR 21 Skoruna Göre Sırala">
+                  <th class="py-1 px-2 sticky left-0 bg-ziks-bg z-20 cursor-pointer hover:text-white" onclick="toggleSort('compositeAdrScore')" title="Bileşik E-V-C Skoruna Göre Sırala">
                     <span>SYMBOL</span><span id="sort-arrow-compositeAdrScore" class="text-[#699bff]">↓</span>
                   </th>
-                  <th class="py-1 px-1.5 text-right cursor-pointer hover:text-white" onclick="toggleSort('f1AdrMult')" title="F1: 120 Mum Değişim % & ADR 21 Katı">
-                    <span>F1</span><span id="sort-arrow-f1AdrMult" class="text-[#699bff]"></span>
+                  <th class="py-1 px-1.5 text-right cursor-pointer hover:text-white" onclick="toggleSort('f1AdrMult')" title="F1 (Context Gücü): Aktif C zaman dilimindeki son 25 mum trend genişlemesi (% & ADR_C katı)">
+                    <span id="th-f1-label">F1</span><span id="sort-arrow-f1AdrMult" class="text-[#699bff]"></span>
                   </th>
-                  <th class="py-1 px-1.5 text-right cursor-pointer hover:text-white" onclick="toggleSort('f2AdrMult')" title="F2: 40 Mum Değişim % & ADR 21 Katı">
-                    <span>F2</span><span id="sort-arrow-f2AdrMult" class="text-[#699bff]"></span>
+                  <th class="py-1 px-1.5 text-right cursor-pointer hover:text-white" onclick="toggleSort('f2AdrMult')" title="F2 (Validation Yapısı): Aktif V zaman dilimindeki son 30 mum değişimi (% & ADR_V katı)">
+                    <span id="th-f2-label">F2</span><span id="sort-arrow-f2AdrMult" class="text-[#699bff]"></span>
                   </th>
-                  <th class="py-1 px-1.5 text-right cursor-pointer hover:text-white" onclick="toggleSort('f3AdrMult')" title="F3: 10 Mum Değişim % & ADR 21 Katı">
-                    <span>F3</span><span id="sort-arrow-f3AdrMult" class="text-[#699bff]"></span>
+                  <th class="py-1 px-1.5 text-right cursor-pointer hover:text-white" onclick="toggleSort('f3AdrMult')" title="F3 (Entry Tetikleyicisi): Aktif E zaman dilimindeki son 9 mum taze itki (% & ADR_E katı)">
+                    <span id="th-f3-label">F3</span><span id="sort-arrow-f3AdrMult" class="text-[#699bff]"></span>
                   </th>
                 </tr>
               </thead>
@@ -882,7 +882,7 @@
             <div class="flex items-center gap-2 min-w-0">
               <span id="filters-drawer-title" class="font-mono text-[11px] font-bold uppercase tracking-wider text-white truncate">CRYPTO SETTINGS</span>
               <span id="drawer-active-count-badge" class="px-1.5 py-0.2 rounded-[2px] bg-[#2962ff]/20 border border-[#2962ff]/40 font-mono text-[9px] font-bold text-[#699bff]">1 AKTİF</span>
-              <span class="text-[10px] text-ziks-muted hidden xl:inline truncate">ADR 21 Normalizasyon &amp; Piyasa Bazlı Kaydırıcılar</span>
+              <span class="text-[10px] text-ziks-muted hidden xl:inline truncate">Aktif V Zaman Dilimi ADR_V (21) &amp; Piyasa Bazlı Kaydırıcılar</span>
             </div>
 
             <div class="flex items-center gap-2 shrink-0">
@@ -1033,28 +1033,28 @@
                 </div>
               </div>
 
-              <!-- 5. ADR 21 (% AT LEAST) SLIDER (0.2% - 10.0%) -->
+              <!-- 5. ADR_V 21 (% AT LEAST) SLIDER (0.1% - 10.0%) -->
               <div class="p-2.5 rounded-[3px] bg-ziks-bg border border-ziks-border flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-1">
-                  <span class="font-mono text-[10px] font-bold uppercase tracking-wider text-ziks-muted">5. ADR 21 (% AT LEAST)</span>
+                  <span class="font-mono text-[10px] font-bold uppercase tracking-wider text-ziks-muted">5. ADR_V 21 (% AT LEAST)</span>
                   <button type="button" id="toggle-filter-adr" onclick="toggleSingleFilterFlag('adrEnabled')" class="px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer">ON</button>
                 </div>
 
                 <div class="flex items-center justify-between font-mono text-[11px] font-bold text-white tabular-nums">
-                  <span>Min ADR 21:</span>
-                  <span id="lbl-adr-min" class="text-amber-300">≥ 3.0%</span>
+                  <span>Min ADR_V (21):</span>
+                  <span id="lbl-adr-min" class="text-amber-300">≥ 1.0%</span>
                 </div>
 
                 <div class="relative h-5 flex items-center">
                   <div class="w-full h-1 bg-ziks-border rounded-full relative">
-                    <div id="track-adr-fill" class="absolute h-full bg-amber-400 rounded-full" style="left: 0%; width: 28.5%;"></div>
+                    <div id="track-adr-fill" class="absolute h-full bg-amber-400 rounded-full" style="left: 0%; width: 9%;"></div>
                   </div>
-                  <input id="slider-adr-min" type="range" min="0.2" max="10.0" step="0.1" value="3.0" oninput="onAdrSliderChange(this.value)" class="ziks-slider absolute inset-0 w-full" />
+                  <input id="slider-adr-min" type="range" min="0.1" max="10.0" step="0.1" value="1.0" oninput="onAdrSliderChange(this.value)" class="ziks-slider absolute inset-0 w-full" />
                 </div>
 
                 <div class="flex items-center justify-between text-[9px] font-mono text-ziks-muted">
-                  <span>0.2% (FX)</span>
-                  <span>2.0% (STK)</span>
+                  <span>0.1% (FX)</span>
+                  <span>1.5% (STK)</span>
                   <span>10.0%</span>
                 </div>
               </div>
@@ -1080,7 +1080,7 @@
         <span id="status-ticks" class="text-ziks-muted tabular-nums">Ticks: 0</span>
 
         <span class="text-ziks-borderLight">|</span>
-        <span id="status-model-summary" class="text-ziks-text truncate">MODEL M (15m · 90m · 15h) · CRYPTO · ADR21 ≥ 3.0% · LONG</span>
+        <span id="status-model-summary" class="text-ziks-text truncate">MODEL M (15m · 90m · 15h) · CRYPTO · ADR_V ≥ 1.0% · LONG</span>
       </div>
 
       <!-- Sağ: FILTERS ▲ Butonu -->
@@ -1219,7 +1219,7 @@
     }
 
     // =========================================================================
-    // 2. MARKET CATALOGS, DEFAULT ADR 21 PROFILES, H/M/L HORIZON MATH & STATE
+    // 2. MARKET CATALOGS, OKX CROSS-EXCHANGE PERP MAP, HORIZONS & STATE
     // =========================================================================
     const CFD_CATALOG = [
       { symbol: 'EURUSD', cat: 'FX', tv: 'OANDA:EURUSD', name: 'Euro / US Dollar' },
@@ -1244,18 +1244,34 @@
       { symbol: 'ETHUSD', cat: 'CRYPTO CFD', tv: 'BITSTAMP:ETHUSD', name: 'Ethereum CFD / USD' }
     ];
 
+    // Exact 20 US Stocks requested for Alpaca/IEX /api/stocks scanner
     const US_STOCKS_CATALOG = [
-      'NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AMD', 'AVGO', 'PLTR',
-      'MSTR', 'COIN', 'SMCI', 'ARM', 'NFLX', 'ORCL', 'QCOM', 'MU', 'UBER', 'CRWD',
-      'PANW', 'JPM', 'GS', 'LLY', 'XOM', 'BA', 'SPY', 'QQQ', 'IWM', 'GLD', 'SLV'
+      'NVDA', 'AAPL', 'TSLA', 'META', 'AMZN', 'MSFT', 'GOOGL', 'AMD', 'ANET', 'AVGO',
+      'PLTR', 'COIN', 'MSTR', 'NFLX', 'SMCI', 'ARM', 'MU', 'QCOM', 'ORCL', 'CRM'
     ];
 
+    const US_STOCK_SET = new Set([
+      ...US_STOCKS_CATALOG,
+      'SPY', 'QQQ', 'IWM', 'GLD', 'SLV', 'UBER', 'CRWD', 'PANW', 'JPM', 'GS', 'LLY', 'XOM', 'BA',
+      'INTC', 'HOOD', 'SOFI', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'DIS', 'V', 'MA', 'COST', 'WMT', 'UNH'
+    ]);
+
+    // OKX USDT Perpetual (SWAP) Equity Contracts (OKX:NVDAUSDT.P, OKX:TSLAUSDT.P, etc.)
+    const OKX_EQUITY_PERP_SET = new Set([
+      'NVDA', 'AAPL', 'TSLA', 'META', 'AMZN', 'MSFT', 'GOOGL', 'AMD', 'AVGO',
+      'PLTR', 'COIN', 'MSTR', 'NFLX', 'SMCI', 'ARM', 'MU', 'QCOM', 'ORCL', 'CRM',
+      'INTC', 'HOOD', 'SOFI', 'UBER', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'SPY', 'QQQ', 'IWM'
+    ]);
+
+    const NYSE_STOCK_SET = new Set(['ORCL', 'CRM', 'UBER', 'JPM', 'GS', 'LLY', 'XOM', 'BA', 'V', 'MA', 'WMT', 'UNH', 'DIS', 'BABA', 'NIO', 'SHOP']);
+    const AMEX_ETF_SET = new Set(['SPY', 'QQQ', 'IWM', 'GLD', 'SLV']);
+
     const TOKENIZED_CATALOG = {
-      XNVDA: 'NASDAQ:NVDA', XMETA: 'NASDAQ:META', XAAPL: 'NASDAQ:AAPL', XTSLA: 'NASDAQ:TSLA',
-      XMSFT: 'NASDAQ:MSFT', XAMZN: 'NASDAQ:AMZN', XGOOGL: 'NASDAQ:GOOGL', XAMD: 'NASDAQ:AMD',
-      XPLTR: 'NASDAQ:PLTR', XCOIN: 'NASDAQ:COIN', XMSTR: 'NASDAQ:MSTR', XQQQ: 'NASDAQ:QQQ',
-      XSPY: 'AMEX:SPY', XNFLX: 'NASDAQ:NFLX', XAVGO: 'NASDAQ:AVGO', XHOOD: 'NASDAQ:HOOD',
-      XSOFI: 'NASDAQ:SOFI', XUBER: 'NYSE:UBER', XMU: 'NASDAQ:MU', XNVO: 'NYSE:NVO'
+      XNVDA: 'OKX:NVDAUSDT.P', XMETA: 'OKX:METAUSDT.P', XAAPL: 'OKX:AAPLUSDT.P', XTSLA: 'OKX:TSLAUSDT.P',
+      XMSFT: 'OKX:MSFTUSDT.P', XAMZN: 'OKX:AMZNUSDT.P', XGOOGL: 'OKX:GOOGLUSDT.P', XAMD: 'OKX:AMDUSDT.P',
+      XPLTR: 'OKX:PLTRUSDT.P', XCOIN: 'OKX:COINUSDT.P', XMSTR: 'OKX:MSTRUSDT.P', XQQQ: 'OKX:QQQUSDT.P',
+      XSPY: 'OKX:SPYUSDT.P', XNFLX: 'OKX:NFLXUSDT.P', XAVGO: 'OKX:AVGOUSDT.P', XHOOD: 'OKX:HOODUSDT.P',
+      XSOFI: 'OKX:SOFIUSDT.P', XUBER: 'OKX:UBERUSDT.P', XMU: 'OKX:MUUSDT.P', XNVO: 'NYSE:NVO'
     };
 
     const XSTOCK_TICKERS = new Set(['AAPL', 'AAOI', 'ABBV', 'ACN', 'ADBE', 'ADI', 'AEHR', 'ALAB', 'AMZN', 'AMD', 'AMAT', 'AMC', 'AMGN', 'ANT', 'APP', 'APLD', 'ARM', 'ASTS', 'ASML', 'AVGO', 'AXTI', 'BAC', 'BB', 'BE', 'BIDU', 'BMNR', 'BOT', 'BRKB', 'BSP', 'BX', 'CBRS', 'CEG', 'CGNX', 'CIEN', 'COIN', 'COHR', 'COST', 'CRCL', 'CRWD', 'CRWV', 'CRM', 'CRDO', 'CSCO', 'CVNA', 'CYPH', 'DDOG', 'DELL', 'DKNG', 'FLNC', 'FLY', 'FLEX', 'FWDI', 'GEV', 'GE', 'GILD', 'GLW', 'GME', 'GOOGL', 'GPRO', 'GS', 'GTLB', 'HIMS', 'HOOD', 'HPE', 'HUT', 'IBM', 'IBKR', 'INTC', 'INFQ', 'IONQ', 'IREN', 'ISRG', 'JNJ', 'JPM', 'KLAC', 'KO', 'LITE', 'LLY', 'LRCX', 'LUNR', 'MARA', 'MCD', 'META', 'MINIMAX', 'MP', 'MPWR', 'MRVL', 'MRNA', 'MRK', 'MSTR', 'MSFT', 'MU', 'NBIS', 'NET', 'NFLX', 'NKE', 'NOW', 'NVDA', 'NVO', 'OKTA', 'OKLO', 'ONDS', 'ON', 'ORCL', 'OSCR', 'OUST', 'PANW', 'PDD', 'PENG', 'PEP', 'PFE', 'PLTR', 'POPMART', 'POET', 'PURR', 'PYPL', 'QCOM', 'QNT', 'RDDT', 'RDW', 'RIVN', 'RIOT', 'RKLB', 'ROK', 'SECZ', 'SHAZ', 'SHEIN', 'SHOP', 'SIMO', 'SKHY', 'SMCI', 'SNDK', 'SNOW', 'SONY', 'SOFI', 'SPCX', 'STRC', 'TER', 'TEM', 'TEAM', 'TSM', 'TSLA', 'TSEM', 'TTWO', 'TTMI', 'TWLO', 'TWST', 'TXN', 'UNH', 'USAR', 'V', 'VICR', 'VRT', 'WDC', 'WEN', 'WMT', 'XIAOMI', 'XOM', 'ZHONGJI', 'ZM']);
@@ -1268,7 +1284,68 @@
     }
 
     function tokenizedTvSymbol(base) {
-      return TOKENIZED_CATALOG[base] || base.slice(1);
+      if (TOKENIZED_CATALOG[base]) return TOKENIZED_CATALOG[base];
+      const ticker = base.slice(1);
+      return resolveStockChartSymbol(ticker);
+    }
+
+    /**
+     * Cross-Exchange Chart Symbol Resolver:
+     * - US Stock with OKX Perpetual support (e.g. NVDA, TSLA, AAPL) -> "OKX:NVDAUSDT.P"
+     * - US Stock without OKX Perpetual (e.g. ANET) -> "NASDAQ:ANET" (or NYSE/AMEX)
+     * - Tokenized stock (e.g. XNVDA-USDT) -> "OKX:NVDAUSDT.P"
+     * - Crypto spot (e.g. BTC-USDT) -> "BTCUSDT"
+     * - CFD / FX (e.g. EURUSD, XAUUSD) -> "EURUSD", "XAUUSD"
+     */
+    function resolveStockChartSymbol(ticker) {
+      const clean = String(ticker || '').trim().toUpperCase();
+      if (OKX_EQUITY_PERP_SET.has(clean)) {
+        return `OKX:${clean}USDT.P`;
+      }
+      if (AMEX_ETF_SET.has(clean)) return `AMEX:${clean}`;
+      if (NYSE_STOCK_SET.has(clean)) return `NYSE:${clean}`;
+      return `NASDAQ:${clean}`;
+    }
+
+    function formatDmSymbol(symbol) {
+      if (!symbol) return 'BTCUSDT';
+      const upper = String(symbol).trim().toUpperCase();
+      if (upper.includes(':')) return upper;
+
+      // Tokenized OKX spot symbol like XNVDA-USDT -> resolve to OKX:NVDAUSDT.P
+      if (upper.endsWith('-USDT')) {
+        const base = upper.slice(0, -5);
+        if (isTokenizedBase(base)) {
+          return tokenizedTvSymbol(base);
+        }
+        return upper.replace(/-/g, '');
+      }
+
+      // US Stock ticker (NVDA, TSLA, ANET, etc.) -> OKX:NVDAUSDT.P or NASDAQ:ANET
+      const isCfd = CFD_CATALOG.some(c => c.symbol === upper);
+      if (!isCfd && (US_STOCK_SET.has(upper) || (state.cache.STOCKS || []).some(s => s.symbol === upper))) {
+        return resolveStockChartSymbol(upper);
+      }
+
+      return upper.replace(/-/g, '');
+    }
+
+    // Dinamik OKX SWAP enstrüman keşfi (arka planda gerçek OKX vadeli hisse listesini günceller)
+    async function syncLiveOkxSwapCatalog() {
+      try {
+        const res = await fetchWithTimeout('https://www.okx.com/api/v5/public/instruments?instType=SWAP', 3000);
+        if (!res.ok) return;
+        const json = await res.json();
+        if (!json.data || !Array.isArray(json.data)) return;
+        for (const inst of json.data) {
+          if (inst.instId && inst.instId.endsWith('-USDT-SWAP')) {
+            const base = inst.instId.replace('-USDT-SWAP', '');
+            if (US_STOCK_SET.has(base)) {
+              OKX_EQUITY_PERP_SET.add(base);
+            }
+          }
+        }
+      } catch {}
     }
 
     // Volume Step Definitions: 0=OFF, 1=$500K, 2=$1M, 3=$5M, 4=$20M, 5=$100M+
@@ -1281,7 +1358,6 @@
       { label: '$100M+', minM: 100.0 }
     ];
 
-    // Her piyasanın kendine ait varsayılan ADR 21 ve Volume profili
     const DEFAULT_MARKET_PROFILES = {
       CRYPTO: {
         title: 'CRYPTO SETTINGS',
@@ -1296,7 +1372,7 @@
         emaDir: 'ABOVE',
         emaConditions: [],
         adrEnabled: true,
-        adrMinPct: 3.0 // Crypto ADR >= %3.0
+        adrMinPct: 1.0
       },
       TOKEN: {
         title: 'TOKENİZE SETTINGS',
@@ -1311,7 +1387,7 @@
         emaDir: 'ABOVE',
         emaConditions: [],
         adrEnabled: true,
-        adrMinPct: 2.0 // Tokenize Stocks ADR >= %2.0
+        adrMinPct: 0.8
       },
       CFD: {
         title: 'FOREX SETTINGS',
@@ -1319,14 +1395,14 @@
         priceEnabled: false,
         priceMinIdx: 0,
         priceMaxIdx: 100,
-        volStepIdx: 0, // OFF (OTC FX/Metals)
+        volStepIdx: 0,
         changeEnabled: false,
         chgMin: -25,
         chgMax: 25,
         emaDir: 'ABOVE',
         emaConditions: [],
         adrEnabled: true,
-        adrMinPct: 0.4 // Forex / Metal ADR >= %0.4
+        adrMinPct: 0.2
       },
       STOCKS: {
         title: 'STOCKS SETTINGS',
@@ -1334,28 +1410,34 @@
         priceEnabled: false,
         priceMinIdx: 0,
         priceMaxIdx: 100,
-        volStepIdx: 0, // OTC/Equity feed
+        volStepIdx: 0,
         changeEnabled: false,
         chgMin: -25,
         chgMax: 25,
         emaDir: 'ABOVE',
         emaConditions: [],
         adrEnabled: true,
-        adrMinPct: 2.0 // Stocks ADR >= %2.0
+        adrMinPct: 1.5
       }
     };
 
+    // 4 Horizon Modu:
+    // L (Low):    E: 5m  | V: 30m | C: 5h
+    // M (Medium): E: 15m | V: 90m | C: 15h
+    // H (High):   E: 1h  | V: 6h  | C: 60h
+    // S (Stocks): E: 65m | V: 1D  | C: 1W
     const DEFAULT_HORIZONS = {
-      L: { id: 'L', name: 'Low', e: '5m', v: '30m', c: '5h', okxE: '5m', okxV: '30m', vAgg: 1, aggFactor: 10, volBarsPerDay: 48 },
-      M: { id: 'M', name: 'Medium', e: '15m', v: '90m', c: '15h', okxE: '15m', okxV: '30m', vAgg: 3, aggFactor: 10, volBarsPerDay: 16 },
-      H: { id: 'H', name: 'High', e: '1h', v: '6h', c: '60h', okxE: '1H', okxV: '6H', vAgg: 1, aggFactor: 10, volBarsPerDay: 4 }
+      L: { id: 'L', name: 'Low', e: '5m', v: '30m', c: '5h', okxE: '5m', okxV: '30m', eAgg: 1, vAgg: 1, cAgg: 10, volBarsPerDay: 48 },
+      M: { id: 'M', name: 'Medium', e: '15m', v: '90m', c: '15h', okxE: '15m', okxV: '30m', eAgg: 1, vAgg: 3, cAgg: 10, volBarsPerDay: 16 },
+      H: { id: 'H', name: 'High', e: '1h', v: '6h', c: '60h', okxE: '1H', okxV: '6H', eAgg: 1, vAgg: 1, cAgg: 10, volBarsPerDay: 4 },
+      S: { id: 'S', name: 'Stocks', e: '65m', v: '1D', c: '1W', okxE: '1H', okxV: '1Dutc', eAgg: 1, vAgg: 1, cAgg: 5, volBarsPerDay: 1 }
     };
 
     const TF_PRESET_OPTIONS = [
       '1m', '3m', '5m', '15m', '30m',
-      '45m', '1h', '90m', '2h', '4h',
-      '5h', '6h', '12h', '15h', '1d',
-      '60h', '2d', '1w'
+      '45m', '1h', '65m', '90m', '2h',
+      '4h', '5h', '6h', '12h', '15h',
+      '1D', '60h', '2d', '1W', '1M'
     ];
 
     const TF_MS = {
@@ -1363,8 +1445,10 @@
       '15m': 15 * 60 * 1000,
       '30m': 30 * 60 * 1000,
       '1H': 60 * 60 * 1000,
+      '2H': 2 * 60 * 60 * 1000,
       '4H': 4 * 60 * 60 * 1000,
       '6H': 6 * 60 * 60 * 1000,
+      '12H': 12 * 60 * 60 * 1000,
       '1Dutc': 24 * 60 * 60 * 1000
     };
 
@@ -1399,8 +1483,8 @@
 
     let state = {
       universe: 'CRYPTO', // 'CRYPTO' | 'TOKEN' | 'CFD' | 'STOCKS' | 'custom_...'
-      customScreeners: [], // [{ id, name, symbols: ['BTC-USDT', 'NVDA'] }]
-      activeHorizon: 'M', // 'H' | 'M' | 'L'
+      customScreeners: [],
+      activeHorizon: 'M', // 'H' | 'M' | 'L' | 'S'
       activeEvcRole: 'E', // 'E' | 'V' | 'C'
       horizons: JSON.parse(JSON.stringify(DEFAULT_HORIZONS)),
       tfEditorTab: 'E',
@@ -1417,12 +1501,12 @@
       ],
       direction: 'LONG',
       preset: 'ALL',
-      activeSystemSlot: null, // 1 | 2 | 3 | 4 | null
+      activeSystemSlot: null,
       systemSlots: { 1: null, 2: null, 3: null, 4: null },
       sortCol: 'compositeAdrScore',
       sortDir: 'desc',
       selectedSymbol: 'BTC-USDT',
-      watchlist: [], // R/W/T tags: [{ symbol, tag }]
+      watchlist: [],
       proWatchlists: createDefaultWatchlists().watchlists,
       activeProWatchlistId: createDefaultWatchlists().activeWatchlistId,
       userCustomSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] },
@@ -1452,15 +1536,14 @@
       return state.marketProfiles[key];
     }
 
-    // Price slider nonlinear mapping (0..100 -> $0 to $100,000+)
     function sliderIdxToPrice(idx) {
       const v = Number(idx);
       if (v <= 0) return 0;
       if (v >= 100) return Infinity;
-      if (v <= 25) return Number((v * 0.4).toFixed(2)); // 0 -> $10
-      if (v <= 50) return Number((10 + (v - 25) * 3.6).toFixed(1)); // $10 -> $100
-      if (v <= 75) return Math.round(100 + (v - 50) * 36); // $100 -> $1,000
-      return Math.round(1000 + (v - 75) * 3960); // $1,000 -> $100,000
+      if (v <= 25) return Number((v * 0.4).toFixed(2));
+      if (v <= 50) return Number((10 + (v - 25) * 3.6).toFixed(1));
+      if (v <= 75) return Math.round(100 + (v - 50) * 36);
+      return Math.round(1000 + (v - 75) * 3960);
     }
 
     function formatSliderPriceLabel(idx) {
@@ -1474,7 +1557,7 @@
     }
 
     // =========================================================================
-    // 3. TIMEFRAME MATH HELPERS (6x / 60x PARSER & FORMATTER)
+    // 3. TIMEFRAME MATH HELPERS & DYNAMIC OKX/STOCK BAR RESOLVER
     // =========================================================================
     function parseTimeframeToMinutes(tfStr) {
       if (!tfStr) return null;
@@ -1493,7 +1576,8 @@
 
     function formatMinutesToTf(mins) {
       if (!mins || mins <= 0) return '15m';
-      if (mins % 10080 === 0) return `${mins / 10080}w`;
+      if (mins % 10080 === 0) return `${mins / 10080}W`;
+      if (mins === 1440) return '1D';
       if (mins % 1440 === 0 && mins >= 2880) return `${mins / 1440}d`;
       if (mins % 60 === 0 && mins >= 60 && mins !== 90) return `${mins / 60}h`;
       return `${mins}m`;
@@ -1507,6 +1591,44 @@
       return String(mins);
     }
 
+    /**
+     * Kullanıcının üst bardan seçtiği/özelleştirdiği E, V, C zaman dilimlerine göre
+     * OKX REST & WebSocket bar tiplerini ve birleştirme çarpanlarını dinamik hesaplar.
+     */
+    function deriveDynamicOkxConfig(hObj) {
+      const mapTfToOkx = (tfStr) => {
+        const mins = parseTimeframeToMinutes(tfStr) || 15;
+        if (mins >= 1440) return { bar: '1Dutc', agg: Math.max(1, Math.round(mins / 1440)) };
+        if (mins >= 720 && mins % 720 === 0) return { bar: '12H', agg: Math.max(1, mins / 720) };
+        if (mins >= 360 && mins % 360 === 0) return { bar: '6H', agg: Math.max(1, mins / 360) };
+        if (mins >= 240 && mins % 240 === 0) return { bar: '4H', agg: Math.max(1, mins / 240) };
+        if (mins >= 120 && mins % 120 === 0) return { bar: '2H', agg: Math.max(1, mins / 120) };
+        if (mins >= 60 && mins % 60 === 0) return { bar: '1H', agg: Math.max(1, mins / 60) };
+        if (mins >= 30 && mins % 30 === 0) return { bar: '30m', agg: Math.max(1, mins / 30) };
+        if (mins >= 15 && mins % 15 === 0) return { bar: '15m', agg: Math.max(1, mins / 15) };
+        if (mins >= 5 && mins % 5 === 0) return { bar: '5m', agg: Math.max(1, mins / 5) };
+        return { bar: '5m', agg: Math.max(1, Math.round(mins / 5)) };
+      };
+
+      const eCfg = mapTfToOkx(hObj.e);
+      const vCfg = mapTfToOkx(hObj.v);
+      const eMins = parseTimeframeToMinutes(hObj.e) || 15;
+      const vMins = parseTimeframeToMinutes(hObj.v) || 90;
+      const cMins = parseTimeframeToMinutes(hObj.c) || 900;
+
+      // C barlarını V barlarından veya 1Dutc'den türet
+      const cFromVRatio = Math.max(1, Math.round(cMins / Math.max(1, vMins)));
+
+      return {
+        okxE: eCfg.bar,
+        eAgg: eCfg.agg,
+        okxV: vCfg.bar,
+        vAgg: vCfg.agg,
+        cFromVRatio,
+        volBarsPerDay: Math.max(1, Math.round(1440 / Math.max(5, vMins)))
+      };
+    }
+
     // =========================================================================
     // 4. CLERK SESSION & PER-UID ISOLATED LOCALSTORAGE
     // =========================================================================
@@ -1515,7 +1637,7 @@
     let dmFixedWindow = null;
 
     function getUserStorageKey(uid) {
-      return `chawies_ziks_terminal_${uid}_v3`;
+      return `chawies_ziks_terminal_${uid}_v4`;
     }
 
     function getDefaultUserData() {
@@ -1575,7 +1697,8 @@
             horizons: {
               L: { ...DEFAULT_HORIZONS.L, ...((parsed.preferences?.horizons?.L) || {}) },
               M: { ...DEFAULT_HORIZONS.M, ...((parsed.preferences?.horizons?.M) || {}) },
-              H: { ...DEFAULT_HORIZONS.H, ...((parsed.preferences?.horizons?.H) || {}) }
+              H: { ...DEFAULT_HORIZONS.H, ...((parsed.preferences?.horizons?.H) || {}) },
+              S: { ...DEFAULT_HORIZONS.S, ...((parsed.preferences?.horizons?.S) || {}) }
             },
             marketProfiles: mergedProfiles
           }
@@ -1656,7 +1779,7 @@
       state.selectedSymbol = prefs.selectedSymbol || 'BTC-USDT';
       state.marketProfiles = prefs.marketProfiles;
 
-      const hObj = state.horizons[state.activeHorizon];
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
       const activeTf = hObj[state.activeEvcRole.toLowerCase()];
       state.chartPanes = [
         { id: 0, symbol: state.selectedSymbol, tf: state.horizonSync ? hObj.c : activeTf, role: state.horizonSync ? 'C' : state.activeEvcRole },
@@ -1673,6 +1796,7 @@
 
       if (!terminalInitialized) {
         terminalInitialized = true;
+        syncLiveOkxSwapCatalog();
         bindProWatchlistEvents();
         bindGlobalSymbolSearch();
         bindEvcHoverTooltips();
@@ -1715,10 +1839,10 @@
     }
 
     // =========================================================================
-    // 5. TOP HEADER: H | M | L — E | V | C & CUSTOM TIMEFRAME POPOVER
+    // 5. TOP HEADER: H | M | L | S — E | V | C & DYNAMIC SCREENER RECALCULATION
     // =========================================================================
     function syncHorizonHeaderUI() {
-      ['H', 'M', 'L'].forEach(h => {
+      ['H', 'M', 'L', 'S'].forEach(h => {
         const btn = document.getElementById(`horizon-btn-${h}`);
         if (!btn) return;
         const active = state.activeHorizon === h;
@@ -1727,7 +1851,7 @@
           : 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer';
       });
 
-      const hObj = state.horizons[state.activeHorizon];
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
       const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
 
       ['E', 'V', 'C'].forEach(role => {
@@ -1741,7 +1865,24 @@
           : 'px-2 py-0.5 rounded-[2px] font-mono text-[10px] font-semibold text-ziks-muted hover:text-white transition cursor-pointer';
       });
 
+      // Tablo başlıklarındaki F1 (C), F2 (V), F3 (E) etiketlerini aktif zaman dilimlerine göre güncelle
+      const f1Lbl = document.getElementById('th-f1-label');
+      const f2Lbl = document.getElementById('th-f2-label');
+      const f3Lbl = document.getElementById('th-f3-label');
+      if (f1Lbl) f1Lbl.textContent = `F1·${hObj.c}`;
+      if (f2Lbl) f2Lbl.textContent = `F2·${hObj.v}`;
+      if (f3Lbl) f3Lbl.textContent = `F3·${hObj.e}`;
+
       updateBottomStatusBar();
+    }
+
+    function triggerDynamicEvcRescan(requireRefetch = false) {
+      const baseUniv = getActiveBaseUniverse();
+      if (requireRefetch && (baseUniv === 'CRYPTO' || baseUniv === 'TOKEN')) {
+        loadActiveUniverse(true);
+      } else {
+        renderScreener();
+      }
     }
 
     function setActiveHorizon(hId) {
@@ -1766,12 +1907,9 @@
       persistCurrentUserData();
 
       if (prevHorizon !== hId) {
-        const baseUniv = getActiveBaseUniverse();
-        if (baseUniv === 'CRYPTO' || baseUniv === 'TOKEN') {
-          loadActiveUniverse(true);
-        } else {
-          renderScreener();
-        }
+        triggerDynamicEvcRescan(true);
+      } else {
+        renderScreener();
       }
     }
 
@@ -1882,13 +2020,14 @@
       syncHorizonHeaderUI();
       renderTfEditorPopover();
       persistCurrentUserData();
+      triggerDynamicEvcRescan(true);
       showToast(`${state.activeHorizon} horizonu ${mult}× hedefi (${valStr}) uygulandı.`, 'success');
     }
 
     function applyCustomTfValue(rawTf) {
       const mins = parseTimeframeToMinutes(rawTf);
       if (!mins) {
-        showToast('Geçersiz zaman dilimi formatı (Örn: 65m, 90m, 5h, 60h, 2d)', 'warn');
+        showToast('Geçersiz zaman dilimi formatı (Örn: 65m, 90m, 5h, 60h, 1D, 1W)', 'warn');
         return;
       }
       const formatted = formatMinutesToTf(mins);
@@ -1905,6 +2044,7 @@
       syncHorizonHeaderUI();
       renderTfEditorPopover();
       persistCurrentUserData();
+      triggerDynamicEvcRescan(true);
     }
 
     function handleCustomTfSubmit(e) {
@@ -1928,19 +2068,13 @@
       syncHorizonHeaderUI();
       renderTfEditorPopover();
       persistCurrentUserData();
-      showToast(`${hId} horizonu varsayılan 6× / 60× değerlerine sıfırlandı.`, 'info');
+      triggerDynamicEvcRescan(true);
+      showToast(`${hId} horizonu varsayılan değerlere sıfırlandı.`, 'info');
     }
 
     // =========================================================================
     // 6. MULTI-CHART LAYOUTS, HORIZON SYNC & DM CHARTS PROXY INTEGRATION
     // =========================================================================
-    function formatDmSymbol(symbol) {
-      if (!symbol) return 'BTCUSDT';
-      const upper = String(symbol).trim().toUpperCase();
-      if (upper.includes(':')) return upper.split(':').pop().replace(/-/g, '');
-      return upper.replace(/-/g, '');
-    }
-
     function buildDmChartUrl(symbol, tfStr) {
       const dmSym = formatDmSymbol(symbol);
       const interval = formatDmInterval(tfStr);
@@ -2157,9 +2291,10 @@
 
     function openFixedDmWindow() {
       const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
+      const dmSym = formatDmSymbol(activePane.symbol);
       const targetUrl = buildDmChartUrl(activePane.symbol, activePane.tf);
       dmFixedWindow = window.open(targetUrl, 'CHAWIES_DM_CHARTS_WINDOW', 'width=1340,height=840,menubar=no,toolbar=no,location=no,status=no');
-      showToast(`DM Pencere açıldı: ${formatDmSymbol(activePane.symbol)} (${activePane.tf})`, 'info');
+      showToast(`DM Pencere açıldı: ${dmSym} (${activePane.tf})`, 'info');
     }
 
     function copySelectedDmSymbol() {
@@ -2183,7 +2318,10 @@
     function updateTopHeaderSymbolInfo() {
       const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
       const sym = activePane ? activePane.symbol : state.selectedSymbol;
-      const displaySym = sym.includes('-USDT') ? sym.replace('-', '/') : sym;
+      const mappedSym = formatDmSymbol(sym);
+      const displaySym = sym.includes('-USDT') && !isTokenizedBase(sym.replace('-USDT', ''))
+        ? sym.replace('-', '/')
+        : (mappedSym !== sym ? `${sym} → ${mappedSym}` : sym);
       document.getElementById('header-active-symbol').textContent = displaySym;
 
       const lastPx = wsEngine.lastPrices.get(sym);
@@ -2323,7 +2461,7 @@
     }
 
     // =========================================================================
-    // 9. OHLCV AGGREGATION, ADR 21 % & MULTI-TIMEFRAME EMA INDICATORS
+    // 9. OHLCV AGGREGATION, US 09:30 EST 65M BLOCKS, ADR_V 21 & INDICATORS
     // =========================================================================
     function aggregateCandles(bars, factor) {
       if (!bars || !bars.length) return [];
@@ -2342,6 +2480,78 @@
         out.push({ ts: chunk[0].ts, o: chunk[0].o, h, l, c: chunk[chunk.length - 1].c, v, quoteVol });
       }
       return out;
+    }
+
+    /**
+     * ABD Seans Açılışına (09:30 EST / America/New_York) Göre Gerçek 65m Blok Üretici:
+     * 09:30 - 16:00 NY saati (390 dakika) = tam 6 adet 65 dakikalık seans mumu:
+     * Blok 0: 09:30–10:35 | Blok 1: 10:35–11:40 | Blok 2: 11:40–12:45
+     * Blok 3: 12:45–13:50 | Blok 4: 13:50–14:55 | Blok 5: 14:55–16:00
+     */
+    const nyTimeFormatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+
+    function getNySessionParts(tsMs) {
+      const parts = nyTimeFormatter.formatToParts(new Date(tsMs));
+      let year = '0000', month = '00', day = '00', hour = 0, minute = 0;
+      for (const p of parts) {
+        if (p.type === 'year') year = p.value;
+        else if (p.type === 'month') month = p.value;
+        else if (p.type === 'day') day = p.value;
+        else if (p.type === 'hour') hour = parseInt(p.value, 10) % 24;
+        else if (p.type === 'minute') minute = parseInt(p.value, 10);
+      }
+      return {
+        dateKey: `${year}-${month}-${day}`,
+        minsFromMidnight: hour * 60 + minute
+      };
+    }
+
+    function buildUsSession65mBars(bars15m) {
+      if (!bars15m || !bars15m.length) return [];
+
+      // Önce düzenli seans (09:30 = 570 dk ile 16:00 = 960 dk arası) mumlarını 65m bloklara grupla
+      const regularBlocks = new Map();
+      for (const b of bars15m) {
+        const { dateKey, minsFromMidnight } = getNySessionParts(b.ts);
+        if (minsFromMidnight >= 570 && minsFromMidnight < 960) {
+          const blockIdx = Math.min(5, Math.floor((minsFromMidnight - 570) / 65));
+          const key = `${dateKey}_R${blockIdx}`;
+          if (!regularBlocks.has(key)) {
+            regularBlocks.set(key, {
+              ts: b.ts,
+              o: b.o,
+              h: b.h,
+              l: b.l,
+              c: b.c,
+              v: b.v || 0,
+              quoteVol: b.quoteVol || 0
+            });
+          } else {
+            const agg = regularBlocks.get(key);
+            if (b.h > agg.h) agg.h = b.h;
+            if (b.l < agg.l) agg.l = b.l;
+            agg.c = b.c;
+            agg.v += b.v || 0;
+            agg.quoteVol += b.quoteVol || 0;
+          }
+        }
+      }
+
+      const regularOut = Array.from(regularBlocks.values()).sort((a, b) => a.ts - b.ts);
+      if (regularOut.length >= 6) {
+        return regularOut;
+      }
+
+      // Eğer gelen veri yalnızca uzatılmış seans veya farklı saat dilimindeyse 4x15m bloklarına düş
+      return aggregateCandles(bars15m, 4);
     }
 
     function computeEMA(closes, period) {
@@ -2372,8 +2582,8 @@
     }
 
     /**
-     * 21 periyotluk Ortalama Günlük/Mum Aralığı (ADR 21 %):
-     * ADR% = Ortalama((High - Low) / Close * 100)
+     * 21 Periyotluk Ortalama Mum Aralığı (ADR 21 %):
+     * Seçili zaman dilimi (V, E veya C) mumlarından son 21 mumun ((High - Low) / Close * 100) ortalaması
      */
     function computeAdr21Pct(bars) {
       if (!bars || !bars.length) return 0.5;
@@ -2390,7 +2600,8 @@
     }
 
     /**
-     * Lookback N mumluk değişim ve yapı metrikleri (F1=120, F2=40, F3=10)
+     * Belirtilen mum serisi ve lookback penceresi için net/yönlü değişim, mutlak aralık (ABS),
+     * maksimum tek mum sıçraması (spike) ve maksimum geri çekilme (pullback) metrikleri
      */
     function computeLookbackMetrics(bars, lookback, isLong) {
       const n = bars.length;
@@ -2511,8 +2722,9 @@
           if (!json.data || !Array.isArray(json.data)) return;
 
           const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-          const eMs = TF_MS[hObj.okxE] || 900000;
-          const vMs = TF_MS[hObj.okxV] || 1800000;
+          const dynCfg = deriveDynamicOkxConfig(hObj);
+          const eMs = TF_MS[dynCfg.okxE] || 900000;
+          const vMs = TF_MS[dynCfg.okxV] || 1800000;
           const now = Date.now();
 
           for (const d of json.data) {
@@ -2528,10 +2740,11 @@
 
             const asset = findCachedOkxAsset(instId);
             if (asset) {
-              applyTickToBars(asset.eBars, lastPx, now, eMs);
+              applyTickToBars(asset.rawEBars || asset.eBars, lastPx, now, eMs);
               applyTickToBars(asset.rawVBars || asset.vBars, lastPx, now, vMs);
-              asset.vBars = (hObj.vAgg || 1) > 1 ? aggregateCandles(asset.rawVBars, hObj.vAgg) : asset.rawVBars;
-              asset.cBars = aggregateCandles(asset.vBars, hObj.aggFactor || 10);
+              asset.eBars = dynCfg.eAgg > 1 ? aggregateCandles(asset.rawEBars, dynCfg.eAgg) : asset.rawEBars;
+              asset.vBars = dynCfg.vAgg > 1 ? aggregateCandles(asset.rawVBars, dynCfg.vAgg) : asset.rawVBars;
+              asset.cBars = aggregateCandles(asset.vBars, dynCfg.cFromVRatio);
               wsEngine.dirtySymbols.add(instId);
             }
             updateWatchlistRowLive(instId, lastPx, open24, vol24);
@@ -2618,6 +2831,7 @@
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
       const desiredKeys = new Set();
       const okxSet = getAllLoadedOkxSymbols();
 
@@ -2626,8 +2840,8 @@
       state.watchlist.forEach(w => { if (okxSet.has(w.symbol)) targets.add(w.symbol); });
 
       targets.forEach(sym => {
-        desiredKeys.add(`candle${hObj.okxE}|${sym}`);
-        desiredKeys.add(`candle${hObj.okxV}|${sym}`);
+        desiredKeys.add(`candle${dynCfg.okxE}|${sym}`);
+        desiredKeys.add(`candle${dynCfg.okxV}|${sym}`);
       });
 
       const toSub = [], toUnsub = [];
@@ -2663,7 +2877,7 @@
       const last = bars[bars.length - 1];
       if (bucketTs > last.ts) {
         bars.push({ ts: bucketTs, o: price, h: price, l: price, c: price, v: 0, quoteVol: 0 });
-        if (bars.length > 240) bars.shift();
+        if (bars.length > 260) bars.shift();
       } else {
         last.c = price;
         if (price > last.h) last.h = price;
@@ -2674,8 +2888,9 @@
     function handleOkxTickerMessage(msg) {
       if (!msg.data || !Array.isArray(msg.data)) return;
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-      const eMs = TF_MS[hObj.okxE] || 900000;
-      const vMs = TF_MS[hObj.okxV] || 1800000;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
+      const eMs = TF_MS[dynCfg.okxE] || 900000;
+      const vMs = TF_MS[dynCfg.okxV] || 1800000;
 
       for (const d of msg.data) {
         const instId = d.instId;
@@ -2696,10 +2911,11 @@
           continue;
         }
 
-        applyTickToBars(asset.eBars, lastPx, ts, eMs);
+        applyTickToBars(asset.rawEBars || asset.eBars, lastPx, ts, eMs);
         applyTickToBars(asset.rawVBars || asset.vBars, lastPx, ts, vMs);
-        asset.vBars = (hObj.vAgg || 1) > 1 ? aggregateCandles(asset.rawVBars, hObj.vAgg) : asset.rawVBars;
-        asset.cBars = aggregateCandles(asset.vBars, hObj.aggFactor || 10);
+        asset.eBars = dynCfg.eAgg > 1 ? aggregateCandles(asset.rawEBars, dynCfg.eAgg) : asset.rawEBars;
+        asset.vBars = dynCfg.vAgg > 1 ? aggregateCandles(asset.rawVBars, dynCfg.vAgg) : asset.rawVBars;
+        asset.cBars = aggregateCandles(asset.vBars, dynCfg.cFromVRatio);
 
         wsEngine.tickCount++;
         wsEngine.dirtySymbols.add(instId);
@@ -2710,14 +2926,15 @@
       if (!msg.arg || !msg.data || !Array.isArray(msg.data)) return;
       const { channel, instId } = msg.arg;
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
       const asset = findCachedOkxAsset(instId);
       if (!asset) return;
 
-      const isE = channel === `candle${hObj.okxE}`;
-      const isV = channel === `candle${hObj.okxV}`;
+      const isE = channel === `candle${dynCfg.okxE}`;
+      const isV = channel === `candle${dynCfg.okxV}`;
       if (!isE && !isV) return;
 
-      const targetBars = isE ? asset.eBars : (asset.rawVBars || asset.vBars);
+      const targetBars = isE ? (asset.rawEBars || asset.eBars) : (asset.rawVBars || asset.vBars);
       if (!targetBars || !targetBars.length) return;
 
       for (const r of msg.data) {
@@ -2727,13 +2944,16 @@
         if (bar.ts === last.ts) targetBars[targetBars.length - 1] = bar;
         else if (bar.ts > last.ts) {
           targetBars.push(bar);
-          if (targetBars.length > 240) targetBars.shift();
+          if (targetBars.length > 260) targetBars.shift();
         }
       }
 
+      if (isE) {
+        asset.eBars = dynCfg.eAgg > 1 ? aggregateCandles(asset.rawEBars, dynCfg.eAgg) : asset.rawEBars;
+      }
       if (isV) {
-        asset.vBars = (hObj.vAgg || 1) > 1 ? aggregateCandles(asset.rawVBars, hObj.vAgg) : asset.rawVBars;
-        asset.cBars = aggregateCandles(asset.vBars, hObj.aggFactor || 10);
+        asset.vBars = dynCfg.vAgg > 1 ? aggregateCandles(asset.rawVBars, dynCfg.vAgg) : asset.rawVBars;
+        asset.cBars = aggregateCandles(asset.vBars, dynCfg.cFromVRatio);
       }
       wsEngine.tickCount++;
       wsEngine.dirtySymbols.add(instId);
@@ -2888,6 +3108,9 @@
             tr.classList.add(cls);
           }
 
+          const adrEl = tr.querySelector('.cell-adr-v');
+          if (adrEl) adrEl.textContent = `ADR_V ${r.adrVPct.toFixed(1)}%`;
+
           const f1El = tr.querySelector('.cell-f1');
           if (f1El) f1El.innerHTML = formatSignedPctCell(r.f1NetPct, r.f1AdrMult);
 
@@ -2901,7 +3124,7 @@
     }
 
     // =========================================================================
-    // 11. DATA FETCHERS (MARKET_CACHE + 15-PAIR PARALLEL BATCHES + 3s TIMEOUT)
+    // 11. DATA FETCHERS (OKX SPOT + /api/stocks ALPACA/IEX + BIQUOTE CFD)
     // =========================================================================
     function setProgress(pct) {
       const wrap = document.getElementById('progress-wrapper');
@@ -2944,10 +3167,10 @@
         if (univ === 'CRYPTO' || univ === 'TOKEN') {
           await fetchAllOkxUniverse(univ);
           if (wsEngine.enabled) { connectOkxPublicWs(); connectOkxBusinessWs(); }
-        } else if (univ === 'CFD') {
-          await fetchBiquoteUniverse('CFD');
+        } else if (univ === 'STOCKS') {
+          await fetchUsStocksUniverse();
         } else {
-          await fetchBiquoteUniverse('STOCKS');
+          await fetchBiquoteUniverse('CFD');
         }
         MARKET_CACHE_TS[univ] = Date.now();
         await hydrateUserCustomSymbolsForUniverse(univ);
@@ -2983,7 +3206,7 @@
     function findSymbolInAnyCache(sym) {
       for (const k of ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS']) {
         const found = (state.cache[k] || []).find(a => a.symbol === sym);
-        if (found) return k === 'CFD' || k === 'STOCKS' ? applyHorizonToBiquoteRaw(found) : found;
+        if (found) return (k === 'CFD' || k === 'STOCKS') ? buildDynamicBarsForAsset(found) : found;
       }
       return null;
     }
@@ -2996,6 +3219,7 @@
 
     async function fetchAllOkxUniverse(target = 'CRYPTO') {
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
       setProgress(5);
 
       if (!state.okxTickers) {
@@ -3032,12 +3256,12 @@
         allPairs,
         async pair => {
           const [jsonE, jsonV] = await Promise.all([
-            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${hObj.okxE}&limit=150`),
-            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${hObj.okxV}&limit=240`)
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${dynCfg.okxE}&limit=160`),
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${dynCfg.okxV}&limit=240`)
           ]);
           if (!jsonE.data || jsonE.data.length < 12 || !jsonV.data || jsonV.data.length < 20) return null;
 
-          const eBars = jsonE.data.slice().reverse().map(r => ({
+          const rawEBars = jsonE.data.slice().reverse().map(r => ({
             ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5],
             quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
           }));
@@ -3045,8 +3269,10 @@
             ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5],
             quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
           }));
-          const vBars = (hObj.vAgg || 1) > 1 ? aggregateCandles(rawVBars, hObj.vAgg) : rawVBars;
-          const cBars = aggregateCandles(vBars, hObj.aggFactor || 10);
+
+          const eBars = dynCfg.eAgg > 1 ? aggregateCandles(rawEBars, dynCfg.eAgg) : rawEBars;
+          const vBars = dynCfg.vAgg > 1 ? aggregateCandles(rawVBars, dynCfg.vAgg) : rawVBars;
+          const cBars = aggregateCandles(vBars, dynCfg.cFromVRatio);
           const tok = isTok(pair);
 
           const lastClose = vBars[vBars.length - 1]?.c || pair.last;
@@ -3058,6 +3284,7 @@
             category: tok ? 'OKX XSTOCK' : 'OKX SPOT',
             tvSymbol: tok ? tokenizedTvSymbol(pair.base) : `OKX:${pair.symbol.replace('-', '')}`,
             isOtc: false,
+            rawEBars,
             eBars,
             rawVBars,
             vBars,
@@ -3086,11 +3313,138 @@
       setProgress(100);
     }
 
+    // =========================================================================
+    // 11B. ABD HİSSELERİ (/api/stocks?symbol=NVDA&tf=15m & tf=1d + 65m SESSION)
+    // =========================================================================
+    function parseNormalizedStockBars(rawJson) {
+      const arr = Array.isArray(rawJson)
+        ? rawJson
+        : (rawJson?.bars || rawJson?.data || rawJson?.results || []);
+      if (!Array.isArray(arr)) return [];
+
+      const mapped = arr.map(b => {
+        if (Array.isArray(b)) {
+          const ts = Number(b[0]) < 1e12 ? Number(b[0]) * 1000 : Number(b[0]);
+          const o = Number(b[1]), h = Number(b[2]), l = Number(b[3]), c = Number(b[4]), v = Number(b[5] || 0);
+          return { ts, o, h, l, c, v, quoteVol: c * v };
+        }
+        const rawTs = b.t || b.timestamp || b.openTime || b.time || b.datetime;
+        const ts = typeof rawTs === 'number'
+          ? (rawTs < 1e12 ? rawTs * 1000 : rawTs)
+          : new Date(rawTs).getTime();
+        const o = Number(b.o ?? b.open ?? 0);
+        const h = Number(b.h ?? b.high ?? 0);
+        const l = Number(b.l ?? b.low ?? 0);
+        const c = Number(b.c ?? b.close ?? 0);
+        const v = Number(b.v ?? b.volume ?? 0);
+        return { ts, o, h, l, c, v, quoteVol: c * v };
+      }).filter(b => b.c > 0 && !isNaN(b.ts));
+
+      mapped.sort((a, b) => a.ts - b.ts);
+      return mapped;
+    }
+
+    async function fetchSingleUsStockAsset(symbol) {
+      const sym = String(symbol).trim().toUpperCase();
+      let bars15m = [];
+      let bars1d = [];
+
+      // 1. Öncelik: Sunucudaki /api/stocks?symbol=NVDA&tf=15m ve tf=1d (Alpaca/IEX) uç noktaları
+      try {
+        const [res15m, res1d] = await Promise.all([
+          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=15m`, 3000),
+          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=1d`, 3000)
+        ]);
+        if (res15m.ok) {
+          const j15 = await res15m.json();
+          bars15m = parseNormalizedStockBars(j15);
+        }
+        if (res1d.ok) {
+          const j1d = await res1d.json();
+          bars1d = parseNormalizedStockBars(j1d);
+        }
+      } catch {}
+
+      // 2. Yedek: Eğer /api/stocks bu ortamda yanıt vermediyse biquote.io üzerinden tamamla
+      if (bars15m.length < 12 || bars1d.length < 10) {
+        try {
+          const [fb1h, fb1d] = await Promise.all([
+            fetchWithTimeout(`https://biquote.io/api/${encodeURIComponent(sym)}/ohlc?timeframe=1h&limit=240`, 3000),
+            fetchWithTimeout(`https://biquote.io/api/${encodeURIComponent(sym)}/ohlc?timeframe=1d&limit=180`, 3000)
+          ]);
+          if (fb1h.ok && bars15m.length < 12) {
+            const jh = await fb1h.json();
+            bars15m = parseNormalizedStockBars((jh.bars || []).slice().reverse());
+          }
+          if (fb1d.ok && bars1d.length < 10) {
+            const jd = await fb1d.json();
+            bars1d = parseNormalizedStockBars((jd.bars || []).slice().reverse());
+          }
+        } catch {}
+      }
+
+      if (bars15m.length < 8 && bars1d.length < 8) return null;
+
+      // 09:30 EST seans açılışına göre gerçek 65m mumları üret
+      const bars65m = buildUsSession65mBars(bars15m);
+      const bars1h = aggregateCandles(bars15m, 4);
+      const bars1w = aggregateCandles(bars1d, 5);
+
+      const refLatest = bars15m.length ? bars15m[bars15m.length - 1] : bars1d[bars1d.length - 1];
+      const lastPx = refLatest.c;
+      const prevPx = bars1d.length >= 2 ? bars1d[bars1d.length - 2].c : refLatest.o;
+      wsEngine.lastPrices.set(sym, lastPx);
+      wsEngine.open24hMap.set(sym, prevPx);
+
+      return {
+        symbol: sym,
+        base: sym,
+        category: AMEX_ETF_SET.has(sym) ? 'US ETF' : 'US EQUITY',
+        tvSymbol: resolveStockChartSymbol(sym),
+        isOtc: true,
+        bars15m,
+        bars65m,
+        bars1h,
+        bars1d,
+        bars1w
+      };
+    }
+
+    async function fetchUsStocksUniverse() {
+      const extraUserStocks = (state.userCustomSymbols && state.userCustomSymbols.STOCKS) || [];
+      const combinedList = Array.from(new Set([...US_STOCKS_CATALOG, ...extraUserStocks]));
+
+      setProgress(10);
+      let firstRenderDone = false;
+
+      const rawFetched = await runParallelBatches(
+        combinedList,
+        sym => fetchSingleUsStockAsset(sym),
+        15,
+        (done, total, partialResults) => {
+          const pct = Math.min(99, 10 + Math.round((done / total) * 89));
+          setProgress(pct);
+          if (!firstRenderDone && partialResults.length >= 10) {
+            firstRenderDone = true;
+            state.cache.STOCKS = partialResults.slice();
+            renderScreener();
+          }
+        }
+      );
+
+      if (!rawFetched.length) throw new Error('ABD Hisse verisi (/api/stocks) alınamadı');
+
+      state.cache.STOCKS = rawFetched;
+      renderScreener();
+      document.getElementById('refresh-spinner').classList.remove('animate-spin');
+      setProgress(100);
+    }
+
     async function fetchSingleBiquoteAsset(item) {
       const [res1h, res4h, res1d] = await Promise.all([
-        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1h&limit=180`, 3000),
-        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=4h&limit=180`, 3000),
-        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1d&limit=150`, 3000)
+        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1h&limit=240`, 3000),
+        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=4h&limit=200`, 3000),
+        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1d&limit=180`, 3000)
       ]);
 
       if (!res1h.ok || !res4h.ok || !res1d.ok) return null;
@@ -3107,6 +3461,7 @@
       const bars1h = mapBars(j1h.bars);
       const bars4h = mapBars(j4h.bars);
       const bars1d = mapBars(j1d.bars);
+      const bars1w = aggregateCandles(bars1d, 5);
       if (bars1h.length < 15) return null;
 
       const lastPx = bars1h[bars1h.length - 1].c;
@@ -3114,49 +3469,67 @@
       wsEngine.lastPrices.set(item.symbol, lastPx);
       wsEngine.open24hMap.set(item.symbol, prevPx);
 
-      return { symbol: item.symbol, base: item.symbol, category: item.cat, tvSymbol: item.tv, isOtc: item.isOtc, bars1h, bars4h, bars1d };
+      return { symbol: item.symbol, base: item.symbol, category: item.cat, tvSymbol: item.tv, isOtc: item.isOtc, bars1h, bars4h, bars1d, bars1w };
     }
 
-    function applyHorizonToBiquoteRaw(rawItem) {
-      const hId = state.activeHorizon;
-      let eBars, vBars, cBars;
-      if (hId === 'H') {
-        eBars = rawItem.bars1h;
-        vBars = aggregateCandles(rawItem.bars1h, 6);
-        cBars = aggregateCandles(vBars, 10);
-      } else if (hId === 'M') {
-        eBars = rawItem.bars1h;
-        vBars = rawItem.bars4h.length >= 15 ? rawItem.bars4h : rawItem.bars1h;
-        cBars = aggregateCandles(vBars, 5);
-      } else {
-        eBars = rawItem.bars1h;
-        vBars = aggregateCandles(rawItem.bars1h, 2);
-        cBars = aggregateCandles(vBars, 5);
-      }
+    /**
+     * STOCKS ve CFD varlıklarını kullanıcının üst bardan seçtiği aktif E, V, C
+     * zaman dilimlerine göre dinamik olarak E-V-C mum serilerine dönüştürür.
+     */
+    function buildDynamicBarsForAsset(rawItem) {
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+
+      const selectSeriesByTf = (tfStr) => {
+        const mins = parseTimeframeToMinutes(tfStr) || 60;
+        if (mins === 65 && rawItem.bars65m && rawItem.bars65m.length >= 6) {
+          return rawItem.bars65m;
+        }
+        if (mins >= 7200) {
+          const weeks = Math.max(1, Math.round(mins / 10080));
+          const baseW = rawItem.bars1w || aggregateCandles(rawItem.bars1d || [], 5);
+          return weeks > 1 ? aggregateCandles(baseW, weeks) : baseW;
+        }
+        if (mins >= 1440) {
+          const days = Math.max(1, Math.round(mins / 1440));
+          const baseD = rawItem.bars1d || [];
+          return days > 1 ? aggregateCandles(baseD, days) : baseD;
+        }
+        if (mins >= 240 && rawItem.bars4h && rawItem.bars4h.length >= 12) {
+          const factor4h = Math.max(1, Math.round(mins / 240));
+          return factor4h > 1 ? aggregateCandles(rawItem.bars4h, factor4h) : rawItem.bars4h;
+        }
+        if (mins >= 60 && rawItem.bars1h && rawItem.bars1h.length >= 12) {
+          const factor1h = Math.max(1, Math.round(mins / 60));
+          return factor1h > 1 ? aggregateCandles(rawItem.bars1h, factor1h) : rawItem.bars1h;
+        }
+        if (rawItem.bars15m && rawItem.bars15m.length >= 12) {
+          const factor15m = Math.max(1, Math.round(mins / 15));
+          return factor15m > 1 ? aggregateCandles(rawItem.bars15m, factor15m) : rawItem.bars15m;
+        }
+        return rawItem.bars1h || rawItem.bars1d || [];
+      };
+
+      const eBars = selectSeriesByTf(hObj.e);
+      const vBars = selectSeriesByTf(hObj.v);
+      const cBars = selectSeriesByTf(hObj.c);
+
       return {
         symbol: rawItem.symbol,
         base: rawItem.base,
         category: rawItem.category,
         tvSymbol: rawItem.tvSymbol,
         isOtc: rawItem.isOtc,
-        eBars,
-        vBars,
-        cBars,
+        eBars: eBars.length ? eBars : (rawItem.bars1d || []),
+        vBars: vBars.length ? vBars : (rawItem.bars1d || []),
+        cBars: cBars.length ? cBars : (rawItem.bars1d || []),
         bars1h: rawItem.bars1h,
-        bars1d: rawItem.bars1d
+        bars1d: rawItem.bars1d,
+        bars1w: rawItem.bars1w
       };
     }
 
     async function fetchBiquoteUniverse(targetUniv) {
-      const list = targetUniv === 'CFD'
-        ? CFD_CATALOG.map(c => ({ ...c, isOtc: true }))
-        : US_STOCKS_CATALOG.map(sym => ({
-            symbol: sym,
-            cat: ['SPY', 'QQQ', 'IWM', 'GLD', 'SLV'].includes(sym) ? 'US ETF' : 'US EQUITY',
-            tv: ['SPY', 'QQQ', 'IWM', 'GLD', 'SLV'].includes(sym) ? `AMEX:${sym}` : `NASDAQ:${sym}`,
-            isOtc: true
-          }));
-
+      const list = CFD_CATALOG.map(c => ({ ...c, isOtc: true }));
       setProgress(10);
 
       const rawFetched = await runParallelBatches(
@@ -3189,31 +3562,36 @@
 
     async function addSymbolInternal(raw, targetUnivHint = null, notify = true) {
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
       if (raw.includes('-')) {
         try {
           const [jsonE, jsonV] = await Promise.all([
-            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${raw}&bar=${hObj.okxE}&limit=150`),
-            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${raw}&bar=${hObj.okxV}&limit=240`)
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${raw}&bar=${dynCfg.okxE}&limit=160`),
+            fetchOkxJsonFast(`https://www.okx.com/api/v5/market/candles?instId=${raw}&bar=${dynCfg.okxV}&limit=240`)
           ]);
           if (!jsonE.data || jsonE.data.length < 10 || !jsonV.data || jsonV.data.length < 15) {
             if (notify) showToast(`OKX üzerinde ${raw} bulunamadı`, 'warn');
             return false;
           }
-          const eBars = jsonE.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
+          const rawEBars = jsonE.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
           const rawVBars = jsonV.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
-          const vBars = (hObj.vAgg || 1) > 1 ? aggregateCandles(rawVBars, hObj.vAgg) : rawVBars;
+          const eBars = dynCfg.eAgg > 1 ? aggregateCandles(rawEBars, dynCfg.eAgg) : rawEBars;
+          const vBars = dynCfg.vAgg > 1 ? aggregateCandles(rawVBars, dynCfg.vAgg) : rawVBars;
+          const base = raw.split('-')[0];
+          const tok = isTokenizedBase(base);
           const entry = {
             symbol: raw,
-            base: raw.split('-')[0],
-            category: 'OKX CUSTOM',
-            tvSymbol: `OKX:${raw.replace(/-/g, '')}`,
+            base,
+            category: tok ? 'OKX XSTOCK' : 'OKX CUSTOM',
+            tvSymbol: tok ? tokenizedTvSymbol(base) : `OKX:${raw.replace(/-/g, '')}`,
             isOtc: false,
+            rawEBars,
             eBars,
             rawVBars,
             vBars,
-            cBars: aggregateCandles(vBars, hObj.aggFactor || 10)
+            cBars: aggregateCandles(vBars, dynCfg.cFromVRatio)
           };
-          const dest = targetUnivHint === 'TOKEN' ? 'TOKEN' : 'CRYPTO';
+          const dest = targetUnivHint === 'TOKEN' || tok ? 'TOKEN' : 'CRYPTO';
           state.cache[dest] = [entry, ...state.cache[dest].filter(x => x.symbol !== raw)];
           wsEngine.lastPrices.set(raw, vBars[vBars.length - 1].c);
           if (!state.userCustomSymbols[dest].includes(raw)) {
@@ -3232,13 +3610,28 @@
         }
       }
 
+      if (targetUnivHint === 'STOCKS' || state.universe === 'STOCKS' || US_STOCK_SET.has(raw)) {
+        const fetchedStock = await fetchSingleUsStockAsset(raw);
+        if (!fetchedStock) {
+          if (notify) showToast(`/api/stocks üzerinde ${raw} bulunamadı`, 'warn');
+          return false;
+        }
+        state.cache.STOCKS = [fetchedStock, ...state.cache.STOCKS.filter(x => x.symbol !== raw)];
+        if (!state.userCustomSymbols.STOCKS.includes(raw)) {
+          state.userCustomSymbols.STOCKS.push(raw);
+          persistCurrentUserData();
+        }
+        if (notify) showToast(`${raw} (${resolveStockChartSymbol(raw)}) eklendi!`, 'success');
+        return true;
+      }
+
       try {
         const fetched = await fetchSingleBiquoteAsset({ symbol: raw, cat: 'CUSTOM', tv: raw, isOtc: true });
         if (!fetched) {
           if (notify) showToast(`biquote.io üzerinde ${raw} bulunamadı`, 'warn');
           return false;
         }
-        const dest = targetUnivHint || (state.universe === 'CFD' ? 'CFD' : 'STOCKS');
+        const dest = targetUnivHint || 'CFD';
         state.cache[dest] = [fetched, ...state.cache[dest].filter(x => x.symbol !== raw)];
         if (!state.userCustomSymbols[dest].includes(raw)) {
           state.userCustomSymbols[dest].push(raw);
@@ -3253,7 +3646,7 @@
     }
 
     // =========================================================================
-    // 12. ADR 21 NORMALIZATION & F1 (120) / F2 (40) / F3 (10) EVALUATION ENGINE
+    // 12. DİNAMİK E-V-C ZAMAN DİLİMİ & ADR_V (21) S01–S04 EVALUATION ENGINE
     // =========================================================================
     function getActiveNormalizedAssets() {
       if (state.universe.startsWith('custom_')) {
@@ -3269,51 +3662,51 @@
       if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
         return state.cache[state.universe] || [];
       }
-      return (state.cache[state.universe] || []).map(applyHorizonToBiquoteRaw);
+      return (state.cache[state.universe] || []).map(buildDynamicBarsForAsset);
     }
 
     function evaluateAsset(asset) {
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
       const isLong = state.direction === 'LONG';
 
-      // Seçili H / M / L ölçeğine göre ana tarama serisi:
-      // L: eBars (5m, 150 mum) | M: eBars (15m, 150 mum) veya vBars (90m, 130+ mum) | H: vBars (6h, 220 mum)
-      const primaryBars = (state.activeHorizon === 'H' && asset.vBars.length >= 120)
-        ? asset.vBars
-        : (asset.eBars.length >= 120 ? asset.eBars : asset.vBars);
+      const eBars = asset.eBars && asset.eBars.length ? asset.eBars : asset.vBars;
+      const vBars = asset.vBars && asset.vBars.length ? asset.vBars : eBars;
+      const cBars = asset.cBars && asset.cBars.length ? asset.cBars : vBars;
 
-      // 1. 21 Periyotluk Ortalama Günlük/Mum Aralığı (ADR 21 %)
-      // Referans ölçek: günlük/swing karşılaştırılabilirlik için günlük (1D) veya H-ölçeği mumları varsa onu da birleştir
-      const dailyRefBars = asset.bars1d && asset.bars1d.length >= 14
-        ? asset.bars1d
-        : (asset.cBars && asset.cBars.length >= 14 ? asset.cBars : asset.vBars);
-      const adr21Pct = computeAdr21Pct(dailyRefBars);
-      const barAdr21Pct = computeAdr21Pct(primaryBars);
+      // 1. Seçili V (Validation) zaman dilimi mumlarından 21 periyotluk ortalama mum aralığı (ADR_V %)
+      // Ayrıca aktif E ve C zaman dilimlerinin 21 periyotluk ADR_E % ve ADR_C % değerleri
+      const adrEPct = computeAdr21Pct(eBars);
+      const adrVPct = computeAdr21Pct(vBars);
+      const adrCPct = computeAdr21Pct(cBars);
 
-      // 2. F1 (120 mum), F2 (40 mum), F3 (10 mum) değişim % ve ADR 21 Katı (Normalize Güç)
-      const m120 = computeLookbackMetrics(primaryBars, 120, isLong);
-      const m40 = computeLookbackMetrics(primaryBars, 40, isLong);
-      const m10 = computeLookbackMetrics(primaryBars, 10, isLong);
+      // 2. F1, F2, F3 Dinamik E-V-C Hesaplamaları:
+      // - F1 (Context Gücü): Aktif C zaman dilimindeki son 25 mumluk ana trend genişlemesi (% ve ADR_C katı)
+      const cWin = computeLookbackMetrics(cBars, 25, isLong);
+      const f1NetPct = cWin.netPct;
+      const f1DirPct = cWin.dirPct;
+      const denomC = Math.max(0.15, adrCPct);
+      const f1AdrMult = Math.abs(f1NetPct) / denomC;
+      const f1DirAdr = f1DirPct / denomC;
 
-      const f1NetPct = m120.netPct;
-      const f2NetPct = m40.netPct;
-      const f3NetPct = m10.netPct;
+      // - F2 (Validation Yapısı): Aktif V zaman dilimindeki son 30 mumluk değişim / 30C ABS ve düzenlilik
+      const vWin = computeLookbackMetrics(vBars, 30, isLong);
+      const f2NetPct = vWin.netPct;
+      const f2DirPct = vWin.dirPct;
+      const v30AbsPct = vWin.absRangePct;
+      const denomV = Math.max(0.15, adrVPct);
+      const f2AdrMult = Math.abs(f2NetPct) / denomV;
+      const f2DirAdr = f2DirPct / denomV;
 
-      const f1DirPct = m120.dirPct;
-      const f2DirPct = m40.dirPct;
-      const f3DirPct = m10.dirPct;
+      // - F3 (Entry Tetikleyicisi): Aktif E zaman dilimindeki son 8-10 mumluk taze itki (8C PUSH / Expansion)
+      const eWin = computeLookbackMetrics(eBars, 9, isLong);
+      const f3NetPct = eWin.netPct;
+      const f3DirPct = eWin.dirPct;
+      const denomE = Math.max(0.10, adrEPct);
+      const f3AdrMult = Math.abs(f3NetPct) / denomE;
+      const f3DirAdr = f3DirPct / denomE;
 
-      // Normalize ADR katı: Hareket % / ADR 21 % (yönlü + ve mutlak kat)
-      const denomAdr = Math.max(0.15, barAdr21Pct);
-      const f1AdrMult = Math.abs(f1NetPct) / denomAdr;
-      const f2AdrMult = Math.abs(f2NetPct) / denomAdr;
-      const f3AdrMult = Math.abs(f3NetPct) / denomAdr;
-
-      const f1DirAdr = f1DirPct / denomAdr;
-      const f2DirAdr = f2DirPct / denomAdr;
-      const f3DirAdr = f3DirPct / denomAdr;
-
-      // Bileşik normalize skor (S04 Market Leaders ve adil sıralama için)
+      // Bileşik normalize E-V-C skoru (S04 Market Leaders ve sıralama için)
       const compositeAdrScore = (f1DirAdr * 0.35) + (f2DirAdr * 0.40) + (f3DirAdr * 0.25);
 
       // 7 Günlük Ortalama Dolar Hacmi ($M)
@@ -3323,23 +3716,23 @@
         if (vol24 && vol24 > 0) {
           avgDollarVol7d = vol24 / 1_000_000;
         } else {
-          const barsFor7d = Math.min(asset.vBars.length, 7 * (hObj.volBarsPerDay || 4));
-          const slice = asset.vBars.slice(-barsFor7d);
+          const barsFor7d = Math.min(vBars.length, 7 * (dynCfg.volBarsPerDay || 4));
+          const slice = vBars.slice(-barsFor7d);
           const sumUsd = slice.reduce((acc, b) => acc + (b.quoteVol || 0), 0);
-          const days = Math.max(1, barsFor7d / (hObj.volBarsPerDay || 4));
+          const days = Math.max(1, barsFor7d / (dynCfg.volBarsPerDay || 4));
           avgDollarVol7d = (sumUsd / days) / 1_000_000;
         }
       }
 
-      const cStruct = analyzeStructure(asset.cBars, isLong);
-      const vStruct = analyzeStructure(asset.vBars, isLong);
-      const eStruct = analyzeStructure(asset.eBars, isLong);
+      const cStruct = analyzeStructure(cBars, isLong);
+      const vStruct = analyzeStructure(vBars, isLong);
+      const eStruct = analyzeStructure(eBars, isLong);
       const lastPrice = eStruct.lastClose || vStruct.lastClose || 0;
 
       // Multi-Timeframe EMA (1H:10, 1H:20, 1D:10, 1D:20, 1W:10, 1W:20)
-      const bars1hRef = asset.bars1h || (state.activeHorizon === 'H' ? asset.eBars : asset.vBars);
-      const bars1dRef = asset.bars1d || (asset.cBars && asset.cBars.length >= 10 ? asset.cBars : asset.vBars);
-      const bars1wRef = aggregateCandles(bars1dRef, 5);
+      const bars1hRef = asset.bars1h || (state.activeHorizon === 'H' ? eBars : vBars);
+      const bars1dRef = asset.bars1d || (cBars.length >= 10 ? cBars : vBars);
+      const bars1wRef = asset.bars1w || aggregateCandles(bars1dRef, 5);
 
       const emaMap = {
         '1H_10': computeLastEMA(bars1hRef, 10),
@@ -3351,26 +3744,24 @@
       };
 
       // =======================================================================
-      // ADR 21 NORMALİZE S01 – S04 FORMASYON TANIMLARI
-      // (Tüm eşikler ATR/ADR katı cinsindendir; %0.8 FX ile %8 Kripto adil yarışır)
+      // DİNAMİK E-V-C S01 – S04 FORMASYON KURALLARI
       // =======================================================================
-      const spikeAdrRatio = m40.maxSingleBarPct / denomAdr;
-      const pullbackAdrRatio = m40.maxPullbackPct / denomAdr;
-      const coilAdrRatio = Math.min(eStruct.coilSpreadPct, vStruct.coilSpreadPct) / denomAdr;
+      const vSpikeAdrRatio = vWin.maxSingleBarPct / denomV;
+      const vPullbackAdrRatio = vWin.maxPullbackPct / denomV;
+      const vCoilAdrRatio = vStruct.coilSpreadPct / denomV;
 
-      // S01 (Continuation / Extension): F1 (120) ve F2 (40) güçlü trend yönünde uzamış, F3 (10) hâlâ momentumunu koruyan hareketler
-      const isS01 = f1DirAdr >= 2.2 && f2DirAdr >= 1.4 && f3DirAdr >= 0.35 && (cStruct.above50 || vStruct.above50);
+      // S01: F1 (C Context) ve F2 (V Validation) güçlü yönde uzamış + F3 (aktif E diliminde) momentumu devam ettiriyor
+      const isS01 = f1DirAdr >= 1.8 && f2DirAdr >= 1.5 && f3DirAdr >= 0.45 && (cStruct.above50 || vStruct.above50);
 
-      // S02 (Clean Trend / Low Spike): Ani tek mumluk sıçrama yapmadan, geri çekilmeleri sığ tutarak istikrarlı ilerleyen temiz trendler
-      const isS02 = f2DirAdr >= 1.5 && f3DirAdr >= 0.25 && spikeAdrRatio <= 2.3 && pullbackAdrRatio <= 3.2 && vStruct.above50;
+      // S02: Aktif V diliminde ani tek mumluk sıçrama (spike) yapmadan istikrarlı ilerleyen temiz trend
+      const isS02 = f2DirAdr >= 1.4 && f3DirAdr >= 0.25 && vSpikeAdrRatio <= 2.1 && vPullbackAdrRatio <= 3.0 && vStruct.above50;
 
-      // S03 (Fresh Breakout from Coil): F1/F2 döneminde dar bir sıkışma tabanından F3 döneminde (son 10 mumda) sert kopuş yapan taze itkiler
-      const isS03 = coilAdrRatio <= 1.8 && Math.abs(f1DirAdr) <= 4.5 && f3DirAdr >= 1.1 && (cStruct.above50 || vStruct.above50);
+      // S03: Aktif V diliminde dar sıkışma (coil) sonrası aktif E diliminde (8C PUSH > 1.5x ADR_E) yeni kopuş yapan taze itki
+      const isS03 = vCoilAdrRatio <= 1.85 && f3DirPct > (1.5 * denomE) && (cStruct.above50 || vStruct.above50);
 
-      // S04 (Market Leaders): Seçili piyasadaki en yüksek normalize güce (F1 + F2 + F3 bileşik skoru) sahip lider varlıklar
+      // S04: Aktif E-V-C ölçeğinde en yüksek normalize puana sahip lider varlıklar
       const isS04 = compositeAdrScore >= 2.0 && f2DirAdr > 0 && f3DirAdr > 0;
 
-      // Günlük / 24s değişim % (Change % slider filtresi için)
       const open24 = wsEngine.open24hMap.get(asset.symbol);
       const change24Pct = (open24 && open24 > 0 && lastPrice > 0)
         ? ((lastPrice - open24) / open24) * 100
@@ -3382,22 +3773,21 @@
         category: asset.category,
         isOtc: asset.isOtc,
         lastPrice,
-        adr21Pct,
-        barAdr21Pct,
+        adrEPct,
+        adrVPct,
+        adrCPct,
+        v30AbsPct,
         avgDollarVol7d,
         change24Pct,
         emaMap,
         f1NetPct,
-        f2NetPct,
-        f3NetPct,
-        f1DirPct,
-        f2DirPct,
-        f3DirPct,
         f1AdrMult,
-        f2AdrMult,
-        f3AdrMult,
         f1DirAdr,
+        f2NetPct,
+        f2AdrMult,
         f2DirAdr,
+        f3NetPct,
+        f3AdrMult,
         f3DirAdr,
         compositeAdrScore,
         isS01,
@@ -3408,7 +3798,7 @@
     }
 
     // =========================================================================
-    // 13. SCREENER SOURCE, SYSTEM [1][2][3][4] SLOTS & S01-S04 TOOLTIPS
+    // 13. SCREENER SOURCE, SYSTEM SLOTS [1..4] & HOVER TOOLTIPS
     // =========================================================================
     function toggleScreenerSourceMenu(e) {
       if (e) e.stopPropagation();
@@ -3442,6 +3832,28 @@
     function selectScreenerSource(sourceId) {
       state.universe = sourceId;
       document.getElementById('screener-source-menu').classList.add('hidden');
+
+      // STOCKS seçildiğinde otomatik olarak Stocks seans profiline (S: E:65m | V:1D | C:1W) geçiş yap
+      if (sourceId === 'STOCKS' && state.activeHorizon !== 'S') {
+        state.activeHorizon = 'S';
+        const hObj = state.horizons.S;
+        if (state.horizonSync) {
+          const sym = (state.chartPanes[state.activePaneIndex] || state.chartPanes[0]).symbol || state.selectedSymbol;
+          state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: hObj.c, role: 'C' };
+          state.chartPanes[1] = { ...state.chartPanes[1], symbol: sym, tf: hObj.v, role: 'V' };
+          state.chartPanes[2] = { ...state.chartPanes[2], symbol: sym, tf: hObj.e, role: 'E' };
+          renderMultiChartGrid(true);
+        } else {
+          applyTimeframeToCharts(hObj[state.activeEvcRole.toLowerCase()], state.activeEvcRole);
+        }
+        syncHorizonHeaderUI();
+      } else if (sourceId !== 'STOCKS' && state.activeHorizon === 'S') {
+        state.activeHorizon = 'M';
+        const hObj = state.horizons.M;
+        applyTimeframeToCharts(hObj[state.activeEvcRole.toLowerCase()], state.activeEvcRole);
+        syncHorizonHeaderUI();
+      }
+
       updateScreenerHeaderLabel();
       syncFiltersDrawerUI();
       persistCurrentUserData();
@@ -3460,6 +3872,76 @@
         labelEl.textContent = mapNames[state.universe] || state.universe;
         customBar.classList.add('hidden');
       }
+    }
+
+    // SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR]
+    function syncSystemSlotButtonsUI() {
+      [1, 2, 3, 4].forEach(num => {
+        const btn = document.getElementById(`sys-slot-${num}`);
+        if (!btn) return;
+        const hasData = !!state.systemSlots[num];
+        const isActive = state.activeSystemSlot === num;
+
+        if (isActive) {
+          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer';
+        } else if (hasData) {
+          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/50 text-[#34d399] hover:text-white transition cursor-pointer';
+        } else {
+          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
+        }
+      });
+    }
+
+    function loadSystemSlot(slotNum) {
+      state.activeSystemSlot = slotNum;
+      const saved = state.systemSlots[slotNum];
+      if (!saved) {
+        syncSystemSlotButtonsUI();
+        persistCurrentUserData();
+        showToast(`System Slot ${slotNum} seçildi (boş). Ayarlayıp SAVE ile kaydedebilirsiniz.`, 'info');
+        return;
+      }
+
+      if (saved.marketProfiles) {
+        state.marketProfiles = JSON.parse(JSON.stringify(saved.marketProfiles));
+      }
+      if (saved.direction) state.direction = saved.direction;
+      if (saved.preset) state.preset = saved.preset;
+
+      syncSystemSlotButtonsUI();
+      syncDirectionButtonsUI();
+      syncPresetButtonsUI();
+      syncFiltersDrawerUI();
+      persistCurrentUserData();
+      renderScreener();
+      updateBottomStatusBar();
+      showToast(`System Slot ${slotNum} yüklendi.`, 'success');
+    }
+
+    function saveCurrentSystemSlot() {
+      const targetSlot = state.activeSystemSlot || 1;
+      state.activeSystemSlot = targetSlot;
+      state.systemSlots[targetSlot] = {
+        marketProfiles: JSON.parse(JSON.stringify(state.marketProfiles)),
+        direction: state.direction,
+        preset: state.preset,
+        savedAt: Date.now()
+      };
+      syncSystemSlotButtonsUI();
+      persistCurrentUserData();
+      showToast(`Aktif ayarlar System Slot ${targetSlot} içerisine kaydedildi.`, 'success');
+    }
+
+    function clearActiveSystemSlot() {
+      if (state.activeSystemSlot && state.systemSlots[state.activeSystemSlot]) {
+        const clearedNum = state.activeSystemSlot;
+        state.systemSlots[clearedNum] = null;
+        showToast(`System Slot ${clearedNum} temizlendi.`, 'info');
+      } else {
+        resetCurrentMarketSettings();
+      }
+      syncSystemSlotButtonsUI();
+      persistCurrentUserData();
     }
 
     async function createCustomScreener() {
@@ -3536,95 +4018,24 @@
       showToast(`${raw} özel screener'a eklendi.`, 'success');
     }
 
-    // SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR] Slot Management
-    function syncSystemSlotButtonsUI() {
-      [1, 2, 3, 4].forEach(slot => {
-        const btn = document.getElementById(`sys-slot-${slot}`);
-        if (!btn) return;
-        const isSaved = !!state.systemSlots[slot];
-        const isActive = state.activeSystemSlot === slot;
-        if (isActive) {
-          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer';
-        } else if (isSaved) {
-          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/50 text-[#34d399] hover:text-white transition cursor-pointer';
-        } else {
-          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
-        }
-      });
-    }
-
-    function loadSystemSlot(slotNum) {
-      state.activeSystemSlot = slotNum;
-      const saved = state.systemSlots[slotNum];
-      if (!saved) {
-        syncSystemSlotButtonsUI();
-        persistCurrentUserData();
-        showToast(`System ${slotNum} seçildi (boş slot — ayarlayıp SAVE'e basın).`, 'info');
-        return;
-      }
-
-      state.direction = saved.direction || state.direction;
-      state.preset = saved.preset || state.preset;
-      const profKey = getActiveProfileKey();
-      if (saved.profile) {
-        state.marketProfiles[profKey] = JSON.parse(JSON.stringify(saved.profile));
-      }
-
-      syncDirectionButtonsUI();
-      syncPresetButtonsUI();
-      syncSystemSlotButtonsUI();
-      syncFiltersDrawerUI();
-      persistCurrentUserData();
-      renderScreener();
-      updateBottomStatusBar();
-      showToast(`System ${slotNum} profili yüklendi.`, 'success');
-    }
-
-    function saveCurrentSystemSlot() {
-      const targetSlot = state.activeSystemSlot || 1;
-      state.activeSystemSlot = targetSlot;
-      const prof = getActiveMarketProfile();
-      state.systemSlots[targetSlot] = {
-        direction: state.direction,
-        preset: state.preset,
-        profile: JSON.parse(JSON.stringify(prof)),
-        savedAt: Date.now()
-      };
-      syncSystemSlotButtonsUI();
-      persistCurrentUserData();
-      showToast(`Mevcut ayarlar System [${targetSlot}] slotuna kaydedildi.`, 'success');
-    }
-
-    function clearActiveSystemSlot() {
-      if (state.activeSystemSlot && state.systemSlots[state.activeSystemSlot]) {
-        const clearedNum = state.activeSystemSlot;
-        state.systemSlots[clearedNum] = null;
-        state.activeSystemSlot = null;
-        syncSystemSlotButtonsUI();
-        persistCurrentUserData();
-        showToast(`System [${clearedNum}] slotu temizlendi.`, 'info');
-      } else {
-        resetCurrentMarketSettings();
-      }
-    }
-
     function bindEvcHoverTooltips() {
       const tooltip = document.getElementById('evc-hover-tooltip');
       const descriptions = {
-        S01: () => `<div class="font-mono font-bold text-[#34d399] mb-0.5">S01 · Continuation / Extension</div><div>F1 (120 mum) ve F2 (40 mum) güçlü trend yönünde uzamış (yüksek ADR katı), F3 (10 mum) hâlâ momentumunu koruyan hareketler.</div>`,
-        S02: () => `<div class="font-mono font-bold text-[#699bff] mb-0.5">S02 · Clean Trend / Low Spike</div><div>Ani tek mumluk sıçrama (spike) yapmadan, geri çekilmeleri sığ tutarak istikrarlı ilerleyen temiz trendler.</div>`,
-        S03: () => `<div class="font-mono font-bold text-amber-300 mb-0.5">S03 · Fresh Breakout from Coil</div><div>F1/F2 döneminde dar bir sıkışma tabanından (düşük ADR/coil) F3 döneminde (son 10 mumda) hacimli ve sert kopuş yapan taze itkiler.</div>`,
-        S04: () => `<div class="font-mono font-bold text-white mb-0.5">S04 · Market Leaders (${state.direction})</div><div>Seçili piyasadaki en yüksek normalize güce (F1 + F2 + F3 ADR bileşik skoru) sahip lider varlıklar (Short seçiminde en zayıflar).</div>`
+        S01: (hObj) => `<div class="font-mono font-bold text-[#34d399] mb-0.5">S01 · Uzayan Trend (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>F1 (${hObj.c}) ve F2 (${hObj.v}) güçlü yönde uzamış ve F3 (${hObj.e}) momentumu devam ettiriyor.</div>`,
+        S02: (hObj) => `<div class="font-mono font-bold text-[#699bff] mb-0.5">S02 · İstikrarlı Non-Spike (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Aktif ${hObj.v} diliminde tek mumluk ani sıçrama (spike) yapmadan tek yönde düzenli ilerleyen temiz trendler.</div>`,
+        S03: (hObj) => `<div class="font-mono font-bold text-amber-300 mb-0.5">S03 · Taze Sıkışma İtkisi (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Aktif ${hObj.v} diliminde dar sıkışma sonrası ${hObj.e} diliminde (8C PUSH &gt; 1.5× ADR_E) yeni kopuş yapan taze itkiler.</div>`,
+        S04: (hObj) => `<div class="font-mono font-bold text-white mb-0.5">S04 · Piyasa Liderleri (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Seçili yönde (${state.direction}) aktif E-V-C ölçeğinde en yüksek normalize puana sahip lider varlıklar.</div>`
       };
 
       document.querySelectorAll('[data-evc-tip]').forEach(btn => {
         btn.addEventListener('mouseenter', () => {
           const key = btn.dataset.evcTip;
+          const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
           if (!descriptions[key]) return;
-          tooltip.innerHTML = descriptions[key]();
+          tooltip.innerHTML = descriptions[key](hObj);
           tooltip.classList.remove('hidden');
           const rect = btn.getBoundingClientRect();
-          tooltip.style.left = `${Math.min(window.innerWidth - 285, Math.max(8, rect.left))}px`;
+          tooltip.style.left = `${Math.min(window.innerWidth - 295, Math.max(8, rect.left))}px`;
           tooltip.style.top = `${Math.max(42, rect.top - tooltip.offsetHeight - 6)}px`;
         });
         btn.addEventListener('mouseleave', () => {
@@ -3691,7 +4102,7 @@
     }
 
     // =========================================================================
-    // 14. ALT FİLTRE ÇEKMECESİ ([PİYASA] SETTINGS — 5 SLIDER & TOGGLE ENGINE)
+    // 14. FILTERS DRAWER ([PİYASA] SETTINGS — 5 SLIDER PANELİ)
     // =========================================================================
     function toggleFiltersDrawer(forceState = null) {
       const drawer = document.getElementById('filters-drawer-panel');
@@ -3726,13 +4137,15 @@
 
     function onPriceSliderChange(bound, rawVal) {
       const prof = getActiveMarketProfile();
-      const val = Number(rawVal);
+      let v = Number(rawVal);
       if (bound === 'min') {
-        prof.priceMinIdx = Math.min(val, prof.priceMaxIdx);
+        if (v > prof.priceMaxIdx) v = prof.priceMaxIdx;
+        prof.priceMinIdx = v;
       } else {
-        prof.priceMaxIdx = Math.max(val, prof.priceMinIdx);
+        if (v < prof.priceMinIdx) v = prof.priceMinIdx;
+        prof.priceMaxIdx = v;
       }
-      prof.priceEnabled = (prof.priceMinIdx > 0 || prof.priceMaxIdx < 100);
+      prof.priceEnabled = true;
       syncFiltersDrawerUI();
       persistCurrentUserData();
       renderScreener();
@@ -3741,7 +4154,7 @@
 
     function onVolumeSliderChange(rawVal) {
       const prof = getActiveMarketProfile();
-      prof.volStepIdx = Number(rawVal);
+      prof.volStepIdx = Math.max(0, Math.min(VOLUME_STEPS.length - 1, Number(rawVal)));
       syncFiltersDrawerUI();
       persistCurrentUserData();
       renderScreener();
@@ -3750,13 +4163,15 @@
 
     function onChangeSliderInput(bound, rawVal) {
       const prof = getActiveMarketProfile();
-      const val = Number(rawVal);
+      let v = Number(rawVal);
       if (bound === 'min') {
-        prof.chgMin = Math.min(val, prof.chgMax);
+        if (v > prof.chgMax) v = prof.chgMax;
+        prof.chgMin = v;
       } else {
-        prof.chgMax = Math.max(val, prof.chgMin);
+        if (v < prof.chgMin) v = prof.chgMin;
+        prof.chgMax = v;
       }
-      prof.changeEnabled = (prof.chgMin > -25 || prof.chgMax < 25);
+      prof.changeEnabled = true;
       syncFiltersDrawerUI();
       persistCurrentUserData();
       renderScreener();
@@ -3774,11 +4189,10 @@
 
     function toggleEmaCondition(condKey) {
       const prof = getActiveMarketProfile();
-      const list = prof.emaConditions || [];
-      const idx = list.indexOf(condKey);
-      if (idx === -1) list.push(condKey);
-      else list.splice(idx, 1);
-      prof.emaConditions = list;
+      if (!Array.isArray(prof.emaConditions)) prof.emaConditions = [];
+      const idx = prof.emaConditions.indexOf(condKey);
+      if (idx === -1) prof.emaConditions.push(condKey);
+      else prof.emaConditions.splice(idx, 1);
       syncFiltersDrawerUI();
       persistCurrentUserData();
       renderScreener();
@@ -3802,7 +4216,7 @@
       persistCurrentUserData();
       renderScreener();
       updateBottomStatusBar();
-      showToast(`${state.marketProfiles[key].title} varsayılan değerlere sıfırlandı.`, 'info');
+      showToast(`${state.marketProfiles[key].title} varsayılanlara sıfırlandı.`, 'info');
     }
 
     function countActiveProfileFilters(prof) {
@@ -3811,143 +4225,121 @@
       if (prof.priceEnabled && (prof.priceMinIdx > 0 || prof.priceMaxIdx < 100)) c++;
       if (prof.volStepIdx > 0) c++;
       if (prof.changeEnabled && (prof.chgMin > -25 || prof.chgMax < 25)) c++;
-      if (prof.emaConditions && prof.emaConditions.length > 0) c++;
-      if (prof.adrEnabled && prof.adrMinPct > 0.2) c++;
+      if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0) c++;
+      if (prof.adrEnabled && prof.adrMinPct > 0.1) c++;
       return c;
     }
 
     function syncFiltersDrawerUI() {
-      const key = getActiveProfileKey();
       const prof = getActiveMarketProfile();
-      const defaultTitle = DEFAULT_MARKET_PROFILES[key]?.title || 'MARKET SETTINGS';
+      const activeCount = countActiveProfileFilters(prof);
 
-      const titleEl = document.getElementById('filters-drawer-title');
-      if (titleEl) titleEl.textContent = defaultTitle;
+      document.getElementById('filters-drawer-title').textContent = prof.title;
+      document.getElementById('drawer-active-count-badge').textContent = `${activeCount} AKTİF`;
 
-      // Master ON / OFF
+      const pill = document.getElementById('screener-filters-count-pill');
+      if (pill) {
+        pill.textContent = `${activeCount}`;
+        pill.className = prof.enabled && activeCount > 0
+          ? 'px-1 rounded-[2px] bg-[#2962ff] text-white text-[8px]'
+          : 'px-1 rounded-[2px] bg-ziks-elevated text-ziks-muted text-[8px]';
+      }
+
       const masterBtn = document.getElementById('filters-master-toggle-btn');
       const masterDot = document.getElementById('filters-master-dot');
       const masterLbl = document.getElementById('filters-master-label');
-      const drawerBody = document.getElementById('filters-drawer-body');
-      if (masterBtn && masterDot && masterLbl) {
-        if (prof.enabled) {
-          masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
-          masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
-          masterLbl.textContent = 'ON';
-          if (drawerBody) drawerBody.classList.remove('opacity-45', 'pointer-events-none');
-        } else {
-          masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-ziks-panel border border-ziks-border font-mono text-[10px] font-bold text-ziks-muted flex items-center gap-1.5 cursor-pointer transition';
-          masterDot.className = 'w-1.5 h-1.5 rounded-full bg-ziks-muted';
-          masterLbl.textContent = 'OFF';
-          if (drawerBody) drawerBody.classList.add('opacity-45', 'pointer-events-none');
-        }
+      const bodyEl = document.getElementById('filters-drawer-body');
+
+      if (prof.enabled) {
+        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
+        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
+        masterLbl.textContent = 'ON';
+        bodyEl.classList.remove('opacity-45', 'pointer-events-none');
+      } else {
+        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-ziks-panel border border-ziks-border font-mono text-[10px] font-bold text-ziks-muted flex items-center gap-1.5 cursor-pointer transition';
+        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-ziks-muted';
+        masterLbl.textContent = 'OFF';
+        bodyEl.classList.add('opacity-45', 'pointer-events-none');
       }
 
-      // 1. Price Slider
+      const setFlagBtn = (id, isOn) => {
+        const b = document.getElementById(id);
+        if (!b) return;
+        b.textContent = isOn ? 'ON' : 'OFF';
+        b.className = isOn
+          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
+          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      };
+
+      setFlagBtn('toggle-filter-price', prof.priceEnabled);
       document.getElementById('slider-price-min').value = prof.priceMinIdx;
       document.getElementById('slider-price-max').value = prof.priceMaxIdx;
       document.getElementById('lbl-price-min').textContent = formatSliderPriceLabel(prof.priceMinIdx);
       document.getElementById('lbl-price-max').textContent = formatSliderPriceLabel(prof.priceMaxIdx);
       const priceFill = document.getElementById('track-price-fill');
-      if (priceFill) {
-        priceFill.style.left = `${prof.priceMinIdx}%`;
-        priceFill.style.right = `${100 - prof.priceMaxIdx}%`;
-      }
-      const priceToggle = document.getElementById('toggle-filter-price');
-      if (priceToggle) {
-        priceToggle.textContent = prof.priceEnabled ? 'ON' : 'OFF';
-        priceToggle.className = prof.priceEnabled
-          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff]/25 border border-[#2962ff]/50 text-[#699bff] cursor-pointer'
-          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-      }
+      priceFill.style.left = `${prof.priceMinIdx}%`;
+      priceFill.style.right = `${100 - prof.priceMaxIdx}%`;
+      priceFill.style.opacity = prof.priceEnabled ? '1' : '0.3';
 
-      // 2. Volume Slider
-      const volStep = VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0];
+      const stepObj = VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0];
       document.getElementById('slider-vol-step').value = prof.volStepIdx;
-      document.getElementById('lbl-vol-step').textContent = volStep.label;
-      document.getElementById('badge-vol-state').textContent = volStep.label;
-      const volFill = document.getElementById('track-vol-fill');
-      if (volFill) volFill.style.width = `${(prof.volStepIdx / 5) * 100}%`;
+      document.getElementById('lbl-vol-step').textContent = stepObj.label;
+      document.getElementById('badge-vol-state').textContent = stepObj.label;
+      document.getElementById('track-vol-fill').style.width = `${(prof.volStepIdx / (VOLUME_STEPS.length - 1)) * 100}%`;
 
-      // 3. Change % Slider (-25% to +25%)
+      setFlagBtn('toggle-filter-change', prof.changeEnabled);
       document.getElementById('slider-chg-min').value = prof.chgMin;
       document.getElementById('slider-chg-max').value = prof.chgMax;
-      document.getElementById('lbl-chg-min').textContent = `${prof.chgMin > 0 ? '+' : ''}${prof.chgMin}%`;
-      document.getElementById('lbl-chg-max').textContent = `${prof.chgMax > 0 ? '+' : ''}${prof.chgMax}%`;
+      document.getElementById('lbl-chg-min').textContent = `${prof.chgMin > 0 ? '+' : ''}${prof.chgMin.toFixed(1)}%`;
+      document.getElementById('lbl-chg-max').textContent = `${prof.chgMax > 0 ? '+' : ''}${prof.chgMax.toFixed(1)}%`;
+      const chgLeftPct = ((prof.chgMin + 25) / 50) * 100;
+      const chgRightPct = 100 - (((prof.chgMax + 25) / 50) * 100);
       const chgFill = document.getElementById('track-chg-fill');
-      if (chgFill) {
-        const leftPct = ((prof.chgMin + 25) / 50) * 100;
-        const rightPct = 100 - (((prof.chgMax + 25) / 50) * 100);
-        chgFill.style.left = `${leftPct}%`;
-        chgFill.style.right = `${rightPct}%`;
-      }
-      const chgToggle = document.getElementById('toggle-filter-change');
-      if (chgToggle) {
-        chgToggle.textContent = prof.changeEnabled ? 'ON' : 'OFF';
-        chgToggle.className = prof.changeEnabled
-          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff]/25 border border-[#2962ff]/50 text-[#699bff] cursor-pointer'
-          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-      }
+      chgFill.style.left = `${chgLeftPct}%`;
+      chgFill.style.right = `${chgRightPct}%`;
+      chgFill.style.opacity = prof.changeEnabled ? '1' : '0.3';
 
-      // 4. Price vs EMA
-      ['ABOVE', 'BELOW'].forEach(d => {
-        const btn = document.getElementById(`ema-dir-${d}`);
-        if (!btn) return;
-        const active = prof.emaDir === d;
-        btn.className = active
-          ? `px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold ${d === 'ABOVE' ? 'bg-[#089981] text-white' : 'bg-[#f23645] text-white'} cursor-pointer`
-          : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-      });
+      const aboveBtn = document.getElementById('ema-dir-ABOVE');
+      const belowBtn = document.getElementById('ema-dir-BELOW');
+      if (prof.emaDir === 'ABOVE') {
+        aboveBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#089981] text-white cursor-pointer';
+        belowBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
+      } else {
+        aboveBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
+        belowBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#f23645] text-white cursor-pointer';
+      }
 
       const activeConds = prof.emaConditions || [];
-      ['1H_10', '1H_20', '1D_10', '1D_20', '1W_10', '1W_20'].forEach(cKey => {
-        const btn = document.getElementById(`ema-btn-${cKey}`);
-        if (!btn) return;
-        const on = activeConds.includes(cKey);
-        btn.className = on
+      ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'].forEach(k => {
+        const b = document.getElementById(`ema-btn-${k}`);
+        if (!b) return;
+        const on = activeConds.includes(k);
+        b.className = on
           ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer'
           : 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
       });
+      document.getElementById('lbl-ema-summary').textContent = activeConds.length
+        ? `Fiyat ${prof.emaDir === 'ABOVE' ? 'ÜSTÜNDE' : 'ALTINDA'}: ${activeConds.map(c => c.replace('_', ':')).join(', ')}`
+        : 'Aktif EMA koşulu yok (Çoklu seçim)';
 
-      const emaSum = document.getElementById('lbl-ema-summary');
-      if (emaSum) {
-        emaSum.textContent = activeConds.length
-          ? `${prof.emaDir}: ${activeConds.map(x => x.replace('_', ' EMA')).join(', ')}`
-          : 'Aktif EMA koşulu yok (Çoklu seçim)';
-      }
-
-      // 5. ADR 21 (% AT LEAST)
+      setFlagBtn('toggle-filter-adr', prof.adrEnabled);
       document.getElementById('slider-adr-min').value = prof.adrMinPct;
-      document.getElementById('lbl-adr-min').textContent = `≥ ${Number(prof.adrMinPct).toFixed(1)}%`;
+      document.getElementById('lbl-adr-min').textContent = `≥ ${prof.adrMinPct.toFixed(1)}%`;
+      const adrFillPct = Math.min(100, Math.max(0, ((prof.adrMinPct - 0.1) / 9.9) * 100));
       const adrFill = document.getElementById('track-adr-fill');
-      if (adrFill) {
-        const pct = ((prof.adrMinPct - 0.2) / (10.0 - 0.2)) * 100;
-        adrFill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
-      }
-      const adrToggle = document.getElementById('toggle-filter-adr');
-      if (adrToggle) {
-        adrToggle.textContent = prof.adrEnabled ? 'ON' : 'OFF';
-        adrToggle.className = prof.adrEnabled
-          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-      }
-
-      const activeCount = countActiveProfileFilters(prof);
-      const drawerBadge = document.getElementById('drawer-active-count-badge');
-      if (drawerBadge) drawerBadge.textContent = `${activeCount} AKTİF`;
-      const scrPill = document.getElementById('screener-filters-count-pill');
-      if (scrPill) scrPill.textContent = `${activeCount}`;
+      adrFill.style.width = `${adrFillPct}%`;
+      adrFill.style.opacity = prof.adrEnabled ? '1' : '0.3';
     }
 
     function updateBottomStatusBar() {
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
       const srcLabel = document.getElementById('active-screener-source-label')?.textContent || state.universe;
       const prof = getActiveMarketProfile();
-      const adrSummary = (prof.enabled && prof.adrEnabled) ? `ADR21 ≥ ${Number(prof.adrMinPct).toFixed(1)}%` : 'ADR21 OFF';
+      const adrSummary = (prof.enabled && prof.adrEnabled) ? `ADR_V ≥ ${prof.adrMinPct.toFixed(1)}%` : 'ADR_V: OFF';
 
       const summary = document.getElementById('status-model-summary');
       if (summary) {
-        summary.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${srcLabel} · ${adrSummary} · ${state.preset} · ${state.direction}`;
+        summary.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${srcLabel} · ${state.preset} · ${adrSummary} · ${state.direction}`;
       }
 
       const activeCount = countActiveProfileFilters(prof);
@@ -3956,12 +4348,10 @@
         badge.classList.toggle('hidden', activeCount === 0);
         badge.textContent = `${activeCount} FİLTRE`;
       }
-      const scrPill = document.getElementById('screener-filters-count-pill');
-      if (scrPill) scrPill.textContent = `${activeCount}`;
     }
 
     // =========================================================================
-    // 15. SCREENER TABLE RENDERER (SYMBOL | F1 (120) | F2 (40) | F3 (10) + ADR)
+    // 15. SCREENER TABLE RENDERER (SYMBOL + ADR_V | F1 | F2 | F3)
     // =========================================================================
     function renderScreener(preserveScroll = false) {
       updateScreenerHeaderLabel();
@@ -3969,45 +4359,43 @@
       const evaluated = rawAssets.map(evaluateAsset);
       const prof = getActiveMarketProfile();
 
-      const minPriceVal = sliderIdxToPrice(prof.priceMinIdx);
-      const maxPriceVal = sliderIdxToPrice(prof.priceMaxIdx);
+      const minPriceBound = sliderIdxToPrice(prof.priceMinIdx);
+      const maxPriceBound = sliderIdxToPrice(prof.priceMaxIdx);
       const minVolM = (VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0]).minM;
 
       const filtered = evaluated.filter(r => {
-        // 1. S01 - S04 Formasyon Filtresi (ADR 21 Normalizasyonlu)
         if (state.preset === 'S01' && !r.isS01) return false;
         if (state.preset === 'S02' && !r.isS02) return false;
         if (state.preset === 'S03' && !r.isS03) return false;
         if (state.preset === 'S04' && !r.isS04) return false;
 
-        // 2. Piyasa Ayarları (Master ON ise)
         if (prof.enabled) {
-          // Slider 1: PRICE (FROM - TO)
           if (prof.priceEnabled) {
-            if (r.lastPrice < minPriceVal) return false;
-            if (maxPriceVal !== Infinity && r.lastPrice > maxPriceVal) return false;
+            if (r.lastPrice < minPriceBound) return false;
+            if (maxPriceBound !== Infinity && r.lastPrice > maxPriceBound) return false;
           }
 
-          // Slider 2: VOLUME (7D AVG)
-          if (minVolM > 0 && !r.isOtc && r.avgDollarVol7d < minVolM) return false;
+          if (minVolM > 0 && !r.isOtc) {
+            if (r.avgDollarVol7d < minVolM) return false;
+          }
 
-          // Slider 3: CHANGE % (FROM - TO)
           if (prof.changeEnabled) {
             if (r.change24Pct < prof.chgMin || r.change24Pct > prof.chgMax) return false;
           }
 
-          // Slider 4: PRICE VS EMA (ABOVE / BELOW)
-          if (prof.emaConditions && prof.emaConditions.length > 0) {
-            for (const cKey of prof.emaConditions) {
-              const emaVal = r.emaMap[cKey];
-              if (!emaVal || emaVal <= 0) continue;
-              if (prof.emaDir === 'ABOVE' && !(r.lastPrice > emaVal)) return false;
-              if (prof.emaDir === 'BELOW' && !(r.lastPrice < emaVal)) return false;
+          if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0) {
+            for (const condKey of prof.emaConditions) {
+              const emaVal = r.emaMap[condKey];
+              if (!emaVal || emaVal <= 0) return false;
+              if (prof.emaDir === 'ABOVE' && r.lastPrice <= emaVal) return false;
+              if (prof.emaDir === 'BELOW' && r.lastPrice >= emaVal) return false;
             }
           }
 
-          // Slider 5: ADR 21 (% AT LEAST)
-          if (prof.adrEnabled && r.adr21Pct < prof.adrMinPct) return false;
+          // Seçili V zaman diliminden hesaplanan 21 periyotluk ADR_V % filtresi
+          if (prof.adrEnabled) {
+            if (r.adrVPct < prof.adrMinPct) return false;
+          }
         }
 
         return true;
@@ -4019,7 +4407,6 @@
       document.getElementById('screener-row-count').textContent = `${filtered.length}/${evaluated.length}`;
 
       const tbody = document.getElementById('screener-tbody');
-
       if (!filtered.length) {
         tbody.innerHTML = `
           <tr>
@@ -4034,6 +4421,8 @@
       tbody.innerHTML = filtered.map(r => {
         const isSelected = r.symbol === state.selectedSymbol;
         const dispSym = r.symbol.includes('-USDT') ? r.symbol.replace('-', '/') : r.symbol;
+        const mappedChartSym = formatDmSymbol(r.symbol);
+        const showPerpBadge = mappedChartSym.endsWith('.P');
 
         return `
           <tr
@@ -4041,17 +4430,20 @@
             onclick="selectSymbol('${r.symbol}')"
             class="h-[30px] cursor-pointer transition-colors ${isSelected ? 'bg-[#2962ff]/20' : 'hover:bg-ziks-hover'}"
           >
-            <td class="py-1 px-2 sticky left-0 z-10 ${isSelected ? 'bg-[#172136]' : 'bg-ziks-panel'} font-mono truncate max-w-[105px]">
-              <div class="text-[11px] font-bold ${isSelected ? 'text-white' : 'text-ziks-text'} leading-tight truncate">${dispSym}</div>
-              <div class="text-[9px] text-ziks-muted leading-tight">ADR ${r.adr21Pct.toFixed(1)}%</div>
+            <td class="py-0.5 px-2 sticky left-0 z-10 ${isSelected ? 'bg-[#172136]' : 'bg-ziks-panel'} font-mono truncate max-w-[108px]">
+              <div class="flex items-center gap-1 leading-tight">
+                <span class="text-[11px] font-semibold ${isSelected ? 'text-white' : 'text-ziks-text'} truncate">${dispSym}</span>
+                ${showPerpBadge ? '<span class="px-1 rounded-[2px] bg-[#2962ff]/25 text-[#699bff] text-[8px] font-bold shrink-0">.P</span>' : ''}
+              </div>
+              <div class="cell-adr-v text-[9px] text-ziks-muted leading-tight">ADR_V ${r.adrVPct.toFixed(1)}%</div>
             </td>
-            <td class="cell-f1 py-1 px-1.5 text-right font-mono text-[10px]">
+            <td class="cell-f1 py-0.5 px-1.5 text-right font-mono text-[10px]">
               ${formatSignedPctCell(r.f1NetPct, r.f1AdrMult)}
             </td>
-            <td class="cell-f2 py-1 px-1.5 text-right font-mono text-[10px]">
+            <td class="cell-f2 py-0.5 px-1.5 text-right font-mono text-[10px]">
               ${formatSignedPctCell(r.f2NetPct, r.f2AdrMult)}
             </td>
-            <td class="cell-f3 py-1 px-1.5 text-right font-mono text-[10px]">
+            <td class="cell-f3 py-0.5 px-1.5 text-right font-mono text-[10px]">
               ${formatSignedPctCell(r.f3NetPct, r.f3AdrMult)}
             </td>
           </tr>
@@ -4084,7 +4476,7 @@
     }
 
     // =========================================================================
-    // 16. WATCHLIST ENGINE (MULTI-LIST, SECTIONS, .TXT IMPORT/EXPORT)
+    // 16. YENİLENMİŞ WATCHLIST ENGINE (MULTI-LIST, SECTIONS, .TXT IMPORT/EXPORT)
     // =========================================================================
     function getActiveProWatchlist() {
       const lists = state.proWatchlists || [];
@@ -4103,7 +4495,7 @@
       (state.cache.CRYPTO || []).forEach(a => addItem(a.symbol, `${a.base} / Tether`, 'CRYPTO'));
       (state.cache.TOKEN || []).forEach(a => addItem(a.symbol, `${a.base} Tokenized`, 'TOKENİZE'));
       CFD_CATALOG.forEach(c => addItem(c.symbol, c.name, c.cat));
-      US_STOCKS_CATALOG.forEach(s => addItem(s, `${s} US Equity`, 'STOCKS'));
+      US_STOCKS_CATALOG.forEach(s => addItem(s, `${s} (${resolveStockChartSymbol(s)})`, 'STOCKS'));
 
       return Array.from(map.values());
     }
@@ -4315,7 +4707,9 @@
             }
             let cleanSym = tok.includes(':') ? tok.split(':').pop().trim().toUpperCase() : tok.toUpperCase();
             if (!cleanSym) continue;
-            if (cleanSym.endsWith('USDT') && !cleanSym.includes('-')) {
+            if (cleanSym.endsWith('USDT.P')) {
+              cleanSym = cleanSym.replace('USDT.P', '');
+            } else if (cleanSym.endsWith('USDT') && !cleanSym.includes('-')) {
               cleanSym = cleanSym.slice(0, -4) + '-USDT';
             }
             parsedItems.push({ type: 'symbol', symbol: cleanSym });
@@ -4609,50 +5003,61 @@
     function applyMobileLayoutState() {
       const isMobile = window.innerWidth < 1024;
       const sidebar = document.getElementById('left-sidebar');
-      const wlPanel = document.getElementById('watchlist-panel');
-      const scrPanel = document.getElementById('screener-panel');
+      const watchlistPanel = document.getElementById('watchlist-panel');
+      const screenerPanel = document.getElementById('screener-panel');
       const chartWorkspace = document.getElementById('right-chart-workspace');
-
-      if (!sidebar || !wlPanel || !scrPanel || !chartWorkspace) return;
 
       if (!isMobile) {
         sidebar.classList.remove('hidden');
-        wlPanel.classList.remove('hidden');
-        scrPanel.classList.remove('hidden');
+        sidebar.classList.add('flex');
+        watchlistPanel.classList.remove('hidden');
+        watchlistPanel.classList.add('flex');
+        screenerPanel.classList.remove('hidden');
+        screenerPanel.classList.add('flex');
         chartWorkspace.classList.remove('hidden');
+        chartWorkspace.classList.add('flex');
         return;
-      }
-
-      if (currentMobileTab === 'chart') {
-        sidebar.classList.add('hidden');
-        chartWorkspace.classList.remove('hidden');
-      } else if (currentMobileTab === 'screener') {
-        chartWorkspace.classList.add('hidden');
-        sidebar.classList.remove('hidden');
-        wlPanel.classList.add('hidden');
-        scrPanel.classList.remove('hidden');
-      } else if (currentMobileTab === 'watchlist') {
-        chartWorkspace.classList.add('hidden');
-        sidebar.classList.remove('hidden');
-        scrPanel.classList.add('hidden');
-        wlPanel.classList.remove('hidden');
       }
 
       document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
         const active = btn.dataset.mobileTab === currentMobileTab;
-        btn.classList.toggle('text-[#2962ff]', active);
-        btn.classList.toggle('font-semibold', active);
-        btn.classList.toggle('text-ziks-muted', !active);
-        btn.classList.toggle('font-medium', !active);
+        btn.className = active
+          ? 'mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[#2962ff] font-semibold transition cursor-pointer'
+          : 'mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-ziks-muted hover:text-white font-medium transition cursor-pointer';
       });
+
+      if (currentMobileTab === 'chart') {
+        sidebar.classList.add('hidden');
+        sidebar.classList.remove('flex');
+        chartWorkspace.classList.remove('hidden');
+        chartWorkspace.classList.add('flex');
+      } else if (currentMobileTab === 'screener') {
+        chartWorkspace.classList.add('hidden');
+        chartWorkspace.classList.remove('flex');
+        sidebar.classList.remove('hidden');
+        sidebar.classList.add('flex');
+        watchlistPanel.classList.add('hidden');
+        watchlistPanel.classList.remove('flex');
+        screenerPanel.classList.remove('hidden');
+        screenerPanel.classList.add('flex');
+      } else if (currentMobileTab === 'watchlist') {
+        chartWorkspace.classList.add('hidden');
+        chartWorkspace.classList.remove('flex');
+        sidebar.classList.remove('hidden');
+        sidebar.classList.add('flex');
+        screenerPanel.classList.add('hidden');
+        screenerPanel.classList.remove('flex');
+        watchlistPanel.classList.remove('hidden');
+        watchlistPanel.classList.add('flex');
+      }
     }
 
     function bindMobileNavigation() {
-      document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-          currentMobileTab = btn.dataset.mobileTab;
-          applyMobileLayoutState();
-        });
+      document.getElementById('mobile-bottom-nav').addEventListener('click', (e) => {
+        const btn = e.target.closest('.mobile-nav-btn');
+        if (!btn) return;
+        currentMobileTab = btn.dataset.mobileTab;
+        applyMobileLayoutState();
       });
       window.addEventListener('resize', applyMobileLayoutState);
       applyMobileLayoutState();
