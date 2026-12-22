@@ -33,7 +33,7 @@
       var box = document.createElement("div");
       box.id = "clerk-auth-box";
       box.className = "auth-grid-bg";
-      box.style.cssText = "position:fixed;inset:0;width:100vw;height:100vh;z-index:999999;color:#d1d4dc;font-family:'Inter',system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:16px;";
+      box.style.cssText = "position:fixed;inset:0;width:100vw;height:100dvh;z-index:999999;color:#d1d4dc;font-family:'Inter',system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:16px;";
 
       box.innerHTML =
         "<div style='width:100%;max-width:410px;background:rgba(17,21,31,0.9);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid #1e2433;border-radius:3px;padding:32px 28px;box-shadow:0 24px 64px rgba(0,0,0,0.75),0 0 0 1px rgba(41,98,255,0.08);display:flex;flex-direction:column;align-items:center;text-align:center;'>" +
@@ -153,7 +153,10 @@
     html, body {
       margin: 0;
       padding: 0;
-      height: 100%;
+      position: fixed;
+      inset: 0;
+      height: 100dvh;
+      max-height: 100dvh;
       width: 100%;
       background-color: #0b0e14;
       color: #d1d4dc;
@@ -301,7 +304,7 @@
   <div id="toast-container" class="fixed bottom-12 lg:bottom-8 right-3 z-[120] flex flex-col gap-1.5 pointer-events-none"></div>
 
   <!-- Dinamik S01-S04 Hover Tooltip -->
-  <div id="evc-hover-tooltip" class="hidden fixed z-[110] pointer-events-none max-w-[285px] bg-[#171c29] border border-[#2a3246] rounded-[3px] px-2.5 py-2 shadow-2xl text-[11px] leading-snug text-ziks-text"></div>
+  <div id="evc-hover-tooltip" class="hidden fixed z-[110] pointer-events-none max-w-[295px] bg-[#171c29] border border-[#2a3246] rounded-[3px] px-2.5 py-2 shadow-2xl text-[11px] leading-snug text-ziks-text"></div>
 
   <!-- ======================================================================= -->
   <!-- ÖZEL ONAY / METİN GİRİŞ MODALI (Watchlist & Screener Yönetimi)          -->
@@ -323,14 +326,14 @@
   </div>
 
   <!-- ======================================================================= -->
-  <!-- MAIN APPLICATION SHELL (HIDDEN UNTIL CLERK GOOGLE AUTH SUCCEEDS)        -->
+  <!-- MAIN APPLICATION SHELL (100dvh EXACT VIEWPORT FIT)                      -->
   <!-- ======================================================================= -->
-  <div id="app-shell" class="hidden flex flex-col w-screen h-screen bg-ziks-bg text-ziks-text overflow-hidden">
+  <div id="app-shell" class="hidden fixed inset-0 flex flex-col w-full h-[100dvh] max-h-[100dvh] bg-ziks-bg text-ziks-text overflow-hidden">
 
     <!-- ===================================================================== -->
     <!-- 1. TEK ÜST MENÜ (38px SINGLE TERMINAL HEADER)                          -->
     <!-- ===================================================================== -->
-    <header id="terminal-top-header" class="h-[38px] bg-ziks-panel border-b border-ziks-border px-2 flex items-center justify-between gap-2 shrink-0 z-40">
+    <header id="terminal-top-header" class="h-[38px] bg-ziks-panel border-b border-[#2e384f] px-2 flex items-center justify-between gap-2 shrink-0 z-40">
 
       <!-- SOL GRUP: CS Logo + Global Search Symbol + Aktif Sembol / Fiyat / % -->
       <div class="flex items-center gap-2 min-w-0">
@@ -353,14 +356,14 @@
             type="text"
             autocomplete="off"
             placeholder="Search symbol"
-            class="w-full h-[24px] pl-6 pr-2 bg-ziks-bg border border-ziks-border focus:border-[#2962ff] rounded-[3px] text-[11px] text-white placeholder-ziks-muted focus:outline-none"
+            class="w-full h-[24px] pl-6 pr-2 bg-ziks-bg border border-[#2a3246] focus:border-[#2962ff] rounded-[3px] text-[11px] text-white placeholder-ziks-muted focus:outline-none"
           />
           <!-- Global Search Açılır Sonuçları -->
           <div id="global-search-dropdown" class="hidden absolute left-0 top-full mt-1 w-72 max-h-80 overflow-y-auto bg-ziks-panel border border-ziks-borderLight rounded-[3px] shadow-2xl z-50 divide-y divide-ziks-border"></div>
         </div>
 
         <!-- Aktif Grafik Sembolü, Canlı Fiyat & % Değişim -->
-        <div class="flex items-center gap-1.5 pl-1.5 border-l border-ziks-border min-w-0">
+        <div class="flex items-center gap-1.5 pl-1.5 border-l border-[#2a3246] min-w-0">
           <span id="header-active-symbol" class="font-mono font-bold text-xs text-white tracking-tight truncate">BTC/USDT</span>
           <span id="header-active-price" class="font-mono text-xs font-semibold text-ziks-text tabular-nums">—</span>
           <span id="header-active-chg" class="font-mono text-[11px] font-semibold tabular-nums text-ziks-bull">—</span>
@@ -370,7 +373,7 @@
       <!-- ORTA-SOL GRUP: H | M | L | S Vade Seçici + E | V | C Çipleri + Özel TF Popover -->
       <div class="hidden md:flex items-center gap-1.5 shrink-0 relative">
         <!-- H | M | L | S Segmented Control -->
-        <div class="inline-flex items-center bg-ziks-bg border border-ziks-border rounded-[3px] p-0.5">
+        <div class="inline-flex items-center bg-ziks-bg border border-[#2a3246] rounded-[3px] p-0.5">
           <button type="button" id="horizon-btn-H" onclick="setActiveHorizon('H')" title="High (E:1h · V:6h · C:60h)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">H</button>
           <button type="button" id="horizon-btn-M" onclick="setActiveHorizon('M')" title="Medium (E:15m · V:90m · C:15h)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white transition cursor-pointer">M</button>
           <button type="button" id="horizon-btn-L" onclick="setActiveHorizon('L')" title="Low (E:5m · V:30m · C:5h)" class="px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white transition cursor-pointer">L</button>
@@ -378,7 +381,7 @@
         </div>
 
         <!-- E | V | C Zaman Dilimi Çipleri -->
-        <div class="inline-flex items-center bg-ziks-bg border border-ziks-border rounded-[3px] p-0.5 gap-0.5">
+        <div class="inline-flex items-center bg-ziks-bg border border-[#2a3246] rounded-[3px] p-0.5 gap-0.5">
           <button type="button" id="evc-chip-E" onclick="selectEvcRole('E')" class="px-2 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-ziks-elevated text-white border border-ziks-borderLight transition cursor-pointer">
             E 15m
           </button>
@@ -396,7 +399,7 @@
           id="tf-editor-trigger"
           onclick="toggleTfEditorPopover(event)"
           title="Aktif Horizon (H/M/L/S) E-V-C Zaman Dilimlerini Özelleştir"
-          class="h-[24px] px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-ziks-muted hover:text-white flex items-center justify-center transition cursor-pointer"
+          class="h-[24px] px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-ziks-muted hover:text-white flex items-center justify-center transition cursor-pointer"
         >
           <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="6 9 12 15 18 9"></polyline>
@@ -457,7 +460,7 @@
           id="layout-setup-trigger"
           onclick="toggleLayoutPopover(event)"
           title="Çoklu Grafik Düzeni & Horizon Sync"
-          class="h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-[10px] font-semibold text-ziks-text hover:text-white flex items-center gap-1.5 transition cursor-pointer"
+          class="h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-[10px] font-semibold text-ziks-text hover:text-white flex items-center gap-1.5 transition cursor-pointer"
         >
           <svg class="w-3.5 h-3.5 text-[#699bff]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <rect x="3" y="3" width="7" height="7" rx="1"></rect>
@@ -548,12 +551,12 @@
         </button>
 
         <!-- Kopyala -->
-        <button type="button" onclick="copySelectedDmSymbol()" title="Aktif Sembolü Kopyala" class="hidden sm:inline-flex items-center h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-ziks-text hover:text-white text-[10px] font-mono font-semibold transition cursor-pointer">
+        <button type="button" onclick="copySelectedDmSymbol()" title="Aktif Sembolü Kopyala" class="hidden sm:inline-flex items-center h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-ziks-text hover:text-white text-[10px] font-mono font-semibold transition cursor-pointer">
           Kopyala
         </button>
 
         <!-- REFRESH -->
-        <button type="button" onclick="loadActiveUniverse(true)" title="Verileri Yenile" class="h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-white text-[10px] font-bold transition flex items-center gap-1 cursor-pointer">
+        <button type="button" onclick="loadActiveUniverse(true)" title="Verileri Yenile" class="h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-white text-[10px] font-bold transition flex items-center gap-1 cursor-pointer">
           <svg id="refresh-spinner" class="w-3 h-3 text-[#699bff]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
@@ -561,8 +564,8 @@
         </button>
 
         <!-- Google Kullanıcı Profili & Çıkış Yap -->
-        <div class="flex items-center gap-1 pl-1.5 border-l border-ziks-border">
-          <div id="user-profile-pill" class="h-[24px] inline-flex items-center gap-1.5 px-1.5 rounded-[3px] bg-ziks-bg border border-ziks-border text-[10px] font-mono">
+        <div class="flex items-center gap-1 pl-1.5 border-l border-[#2a3246]">
+          <div id="user-profile-pill" class="h-[24px] inline-flex items-center gap-1.5 px-1.5 rounded-[3px] bg-ziks-bg border border-[#2a3246] text-[10px] font-mono">
             <img id="user-google-avatar" src="https://placehold.co/20x20/2962ff/ffffff?text=G" alt="Google" class="w-4 h-4 rounded-[2px] object-cover" />
             <span id="user-google-name" class="font-semibold text-white truncate max-w-[96px] hidden md:inline">Trader</span>
           </div>
@@ -581,19 +584,19 @@
     <!-- ===================================================================== -->
     <!-- 2. ANA ÇALIŞMA ALANI: SOL KENAR PANELİ (290px) + SAĞ ÇOKLU GRAFİK     -->
     <!-- ===================================================================== -->
-    <main id="terminal-workspace" class="flex-1 flex flex-col lg:flex-row overflow-hidden relative pb-11 lg:pb-0">
+    <main id="terminal-workspace" class="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden relative pb-11 lg:pb-0">
 
       <!-- =================================================================== -->
-      <!-- SOL KENAR PANELİ (290px): WATCHLIST & DİNAMİK E-V-C SCREENER        -->
+      <!-- SOL KENAR PANELİ (290px): TAM EKRAN İNCE ÇERÇEVELİ BÖLME            -->
       <!-- =================================================================== -->
-      <aside id="left-sidebar" class="w-full lg:w-[290px] h-full bg-ziks-panel border-r border-ziks-border flex flex-col shrink-0 z-20 overflow-hidden">
+      <aside id="left-sidebar" class="w-full lg:w-[290px] h-full min-h-0 bg-ziks-panel border border-[#2e384f] flex flex-col shrink-0 z-20 overflow-hidden">
 
         <!-- ================================================================= -->
         <!-- ÜST YARI: WATCHLIST                                               -->
         <!-- ================================================================= -->
-        <section id="watchlist-panel" class="flex-1 lg:flex-none lg:h-[38%] min-h-[160px] flex flex-col border-b border-ziks-border relative overflow-hidden">
+        <section id="watchlist-panel" class="flex-1 lg:flex-none lg:h-[38%] min-h-[140px] flex flex-col border-b border-[#2e384f] relative overflow-hidden">
           <!-- Watchlist Üst Bar -->
-          <div class="h-[28px] px-2 bg-ziks-panel border-b border-ziks-border flex items-center justify-between gap-1 shrink-0">
+          <div class="h-[28px] px-2 bg-ziks-panel border-b border-[#252d40] flex items-center justify-between gap-1 shrink-0">
             <!-- Liste Adı Dropdown -->
             <div class="relative min-w-0">
               <button
@@ -658,7 +661,7 @@
           </div>
 
           <!-- Watchlist Sütun Başlıkları -->
-          <div class="grid grid-cols-12 px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-ziks-muted border-b border-ziks-border bg-ziks-bg/60 shrink-0">
+          <div class="grid grid-cols-12 px-2 py-1 text-[9px] font-semibold uppercase tracking-wider text-ziks-muted border-b border-[#252d40] bg-ziks-bg/60 shrink-0">
             <div class="col-span-5">Symbol</div>
             <div class="col-span-3 text-right">Last</div>
             <div class="col-span-2 text-right">Chg%</div>
@@ -666,7 +669,7 @@
           </div>
 
           <!-- Watchlist Satırları & Katlanabilir Section Başlıkları -->
-          <div id="watchlist-items-container" class="flex-1 overflow-y-auto divide-y divide-ziks-border/40"></div>
+          <div id="watchlist-items-container" class="flex-1 min-h-0 overflow-y-auto divide-y divide-ziks-border/40"></div>
 
           <!-- Kayarak Açılan (Slide-Out) Watchlist Sembol Arama Çekmecesi -->
           <div id="wl-slideout-drawer" class="slide-drawer closed absolute inset-0 bg-ziks-panel/98 backdrop-blur-md z-30 flex flex-col">
@@ -698,10 +701,10 @@
         <!-- ================================================================= -->
         <!-- ALT YARI: DİNAMİK E-V-C & ADR_V NORMALIZED SCREENER               -->
         <!-- ================================================================= -->
-        <section id="screener-panel" class="flex-1 flex flex-col min-h-[260px] relative overflow-hidden bg-ziks-panel">
+        <section id="screener-panel" class="flex-1 flex flex-col min-h-0 relative overflow-hidden bg-ziks-panel">
 
           <!-- Satır 1: SCREENER Başlık + Piyasa Seçici (CRYPTO ▾) + Yanında FILTERS Butonu -->
-          <div class="h-[28px] px-2 bg-ziks-panel border-b border-ziks-border flex items-center justify-between gap-1 shrink-0 relative">
+          <div class="h-[28px] px-2 bg-ziks-panel border-b border-[#252d40] flex items-center justify-between gap-1 shrink-0 relative">
             <div class="flex items-center gap-1.5 min-w-0">
               <span class="text-[10px] font-bold uppercase tracking-wider text-ziks-muted">SCREENER</span>
               <span id="screener-row-count" class="text-[9px] font-mono text-ziks-muted tabular-nums">0</span>
@@ -714,7 +717,7 @@
                   id="screener-source-trigger"
                   type="button"
                   onclick="toggleScreenerSourceMenu(event)"
-                  class="h-[21px] flex items-center gap-1 px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-[10px] font-mono font-bold text-white transition cursor-pointer"
+                  class="h-[21px] flex items-center gap-1 px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-[10px] font-mono font-bold text-white transition cursor-pointer"
                 >
                   <span id="active-screener-source-label">CRYPTO</span>
                   <svg class="w-3 h-3 text-ziks-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
@@ -769,7 +772,7 @@
                 id="screener-header-filters-btn"
                 onclick="toggleFiltersDrawer()"
                 title="Piyasa Filtre Ayarları Çekmecesini Aç/Kapat"
-                class="h-[21px] px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-borderLight text-[9px] font-mono font-bold text-[#699bff] hover:text-white flex items-center gap-1 transition cursor-pointer"
+                class="h-[21px] px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-[9px] font-mono font-bold text-[#699bff] hover:text-white flex items-center gap-1 transition cursor-pointer"
               >
                 <span>FILTERS</span>
                 <span id="screener-filters-count-pill" class="px-1 rounded-[2px] bg-[#2962ff]/25 text-white text-[8px]">0</span>
@@ -778,7 +781,7 @@
           </div>
 
           <!-- Özel Screener Aktifse: Karışık Varlık Ekleme / Yönetim Satırı -->
-          <div id="custom-screener-bar" class="hidden px-2 py-1 bg-ziks-bg border-b border-ziks-border flex items-center justify-between gap-1 shrink-0">
+          <div id="custom-screener-bar" class="hidden px-2 py-1 bg-ziks-bg border-b border-[#252d40] flex items-center justify-between gap-1 shrink-0">
             <form onsubmit="handleAddSymbolToCustomScreener(event)" class="flex-1 flex items-center gap-1">
               <input id="custom-scr-symbol-input" type="text" placeholder="Varlık ekle (BTC-USDT, NVDA...)" class="flex-1 h-[22px] px-1.5 bg-ziks-panel border border-ziks-border rounded-[2px] font-mono text-[10px] text-white placeholder-ziks-muted focus:outline-none uppercase" />
               <button type="submit" class="h-[22px] px-1.5 rounded-[2px] bg-[#2962ff] text-white font-mono text-[9px] font-bold cursor-pointer">+ Ekle</button>
@@ -788,7 +791,7 @@
           </div>
 
           <!-- Satır 2: LONG / SHORT + ALL | S01 | S02 | S03 | S04 Çipleri -->
-          <div class="px-2 py-1 bg-ziks-panel border-b border-ziks-border flex items-center justify-between gap-1 shrink-0">
+          <div class="px-2 py-1 bg-ziks-panel border-b border-[#252d40] flex items-center justify-between gap-1 shrink-0">
             <!-- LONG / SHORT Toggle -->
             <button
               type="button"
@@ -822,7 +825,7 @@
           </div>
 
           <!-- Satır 3: SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR] Slot Çubuğu -->
-          <div class="px-2 py-1 bg-ziks-bg/70 border-b border-ziks-border flex items-center justify-between gap-1 shrink-0">
+          <div class="px-2 py-1 bg-ziks-bg/70 border-b border-[#252d40] flex items-center justify-between gap-1 shrink-0">
             <div class="flex items-center gap-1">
               <span class="text-[9px] font-mono font-bold tracking-wider text-ziks-muted">SYSTEM</span>
               <div class="inline-flex items-center gap-0.5">
@@ -841,7 +844,7 @@
           <!-- Sıkı Screener Tablosu: SYMBOL (ADR_V) | F1 (C) | F2 (V) | F3 (E) -->
           <div id="screener-table-scroll" class="flex-1 min-h-0 overflow-auto">
             <table class="w-full text-left border-collapse">
-              <thead class="sticky top-0 z-10 bg-ziks-bg border-b border-ziks-border text-[9px] font-semibold uppercase tracking-wider text-ziks-muted select-none">
+              <thead class="sticky top-0 z-10 bg-ziks-bg border-b border-[#252d40] text-[9px] font-semibold uppercase tracking-wider text-ziks-muted select-none">
                 <tr>
                   <th class="py-1 px-2 sticky left-0 bg-ziks-bg z-20 cursor-pointer hover:text-white" onclick="toggleSort('compositeAdrScore')" title="Bileşik E-V-C Skoruna Göre Sırala">
                     <span>SYMBOL</span><span id="sort-arrow-compositeAdrScore" class="text-[#699bff]">↓</span>
@@ -866,10 +869,10 @@
       <!-- =================================================================== -->
       <!-- SAĞ ANA ALAN: ÇOKLU DM CHARTS WORKSPACE + AÇILIR FILTERS DRAWER     -->
       <!-- =================================================================== -->
-      <section id="right-chart-workspace" class="flex-1 h-full bg-ziks-bg relative flex flex-col overflow-hidden">
+      <section id="right-chart-workspace" class="flex-1 min-w-0 min-h-0 h-full bg-ziks-bg border-t border-r border-b border-[#2e384f] relative flex flex-col overflow-hidden">
 
         <!-- Multi-Chart Grid Container -->
-        <div id="multi-chart-grid" class="flex-1 w-full h-full grid gap-[2px] bg-ziks-border p-[2px] overflow-hidden">
+        <div id="multi-chart-grid" class="flex-1 min-w-0 min-h-0 w-full h-full grid gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden">
           <!-- Dinamik olarak 1, 2, 3 (C-V-E) veya 4 (2x2) DM Charts kutusu buraya render edilir -->
         </div>
 
@@ -1068,7 +1071,7 @@
     <!-- ===================================================================== -->
     <!-- 3. ALT DURUM ÇUBUĞU (26px SINGLE STATUS BAR)                          -->
     <!-- ===================================================================== -->
-    <footer id="terminal-status-bar" class="hidden lg:flex h-[26px] bg-ziks-panel border-t border-ziks-border px-2.5 items-center justify-between text-[10px] font-mono shrink-0 z-40">
+    <footer id="terminal-status-bar" class="hidden lg:flex h-[26px] bg-ziks-panel border-t border-[#2e384f] px-2.5 items-center justify-between text-[10px] font-mono shrink-0 z-40">
       <!-- Sol: WS Durumu + Ticks + Model Özeti -->
       <div class="flex items-center gap-3 min-w-0">
         <button type="button" id="status-ws-btn" onclick="toggleWebSocket()" class="inline-flex items-center gap-1.5 text-[#34d399] hover:text-white cursor-pointer">
@@ -1101,7 +1104,7 @@
     <!-- ===================================================================== -->
     <!-- MOBİL ALT NAVİGASYON BARI (< 1024px)                                  -->
     <!-- ===================================================================== -->
-    <nav id="mobile-bottom-nav" class="lg:hidden fixed bottom-0 inset-x-0 h-11 bg-ziks-panel/95 backdrop-blur-md border-t border-ziks-border z-40 grid grid-cols-3">
+    <nav id="mobile-bottom-nav" class="lg:hidden fixed bottom-0 inset-x-0 h-11 bg-ziks-panel/95 backdrop-blur-md border-t border-[#2e384f] z-40 grid grid-cols-3">
       <button type="button" data-mobile-tab="chart" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[#2962ff] font-semibold transition cursor-pointer">
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="22 7 13.5 15.5 8.5 10.5 2 17"></polyline>
@@ -1244,7 +1247,6 @@
       { symbol: 'ETHUSD', cat: 'CRYPTO CFD', tv: 'BITSTAMP:ETHUSD', name: 'Ethereum CFD / USD' }
     ];
 
-    // Exact 20 US Stocks requested for Alpaca/IEX /api/stocks scanner
     const US_STOCKS_CATALOG = [
       'NVDA', 'AAPL', 'TSLA', 'META', 'AMZN', 'MSFT', 'GOOGL', 'AMD', 'ANET', 'AVGO',
       'PLTR', 'COIN', 'MSTR', 'NFLX', 'SMCI', 'ARM', 'MU', 'QCOM', 'ORCL', 'CRM'
@@ -1256,7 +1258,6 @@
       'INTC', 'HOOD', 'SOFI', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'DIS', 'V', 'MA', 'COST', 'WMT', 'UNH'
     ]);
 
-    // OKX USDT Perpetual (SWAP) Equity Contracts (OKX:NVDAUSDT.P, OKX:TSLAUSDT.P, etc.)
     const OKX_EQUITY_PERP_SET = new Set([
       'NVDA', 'AAPL', 'TSLA', 'META', 'AMZN', 'MSFT', 'GOOGL', 'AMD', 'AVGO',
       'PLTR', 'COIN', 'MSTR', 'NFLX', 'SMCI', 'ARM', 'MU', 'QCOM', 'ORCL', 'CRM',
@@ -1289,14 +1290,6 @@
       return resolveStockChartSymbol(ticker);
     }
 
-    /**
-     * Cross-Exchange Chart Symbol Resolver:
-     * - US Stock with OKX Perpetual support (e.g. NVDA, TSLA, AAPL) -> "OKX:NVDAUSDT.P"
-     * - US Stock without OKX Perpetual (e.g. ANET) -> "NASDAQ:ANET" (or NYSE/AMEX)
-     * - Tokenized stock (e.g. XNVDA-USDT) -> "OKX:NVDAUSDT.P"
-     * - Crypto spot (e.g. BTC-USDT) -> "BTCUSDT"
-     * - CFD / FX (e.g. EURUSD, XAUUSD) -> "EURUSD", "XAUUSD"
-     */
     function resolveStockChartSymbol(ticker) {
       const clean = String(ticker || '').trim().toUpperCase();
       if (OKX_EQUITY_PERP_SET.has(clean)) {
@@ -1312,7 +1305,6 @@
       const upper = String(symbol).trim().toUpperCase();
       if (upper.includes(':')) return upper;
 
-      // Tokenized OKX spot symbol like XNVDA-USDT -> resolve to OKX:NVDAUSDT.P
       if (upper.endsWith('-USDT')) {
         const base = upper.slice(0, -5);
         if (isTokenizedBase(base)) {
@@ -1321,7 +1313,6 @@
         return upper.replace(/-/g, '');
       }
 
-      // US Stock ticker (NVDA, TSLA, ANET, etc.) -> OKX:NVDAUSDT.P or NASDAQ:ANET
       const isCfd = CFD_CATALOG.some(c => c.symbol === upper);
       if (!isCfd && (US_STOCK_SET.has(upper) || (state.cache.STOCKS || []).some(s => s.symbol === upper))) {
         return resolveStockChartSymbol(upper);
@@ -1330,7 +1321,6 @@
       return upper.replace(/-/g, '');
     }
 
-    // Dinamik OKX SWAP enstrüman keşfi (arka planda gerçek OKX vadeli hisse listesini günceller)
     async function syncLiveOkxSwapCatalog() {
       try {
         const res = await fetchWithTimeout('https://www.okx.com/api/v5/public/instruments?instType=SWAP', 3000);
@@ -1348,7 +1338,6 @@
       } catch {}
     }
 
-    // Volume Step Definitions: 0=OFF, 1=$500K, 2=$1M, 3=$5M, 4=$20M, 5=$100M+
     const VOLUME_STEPS = [
       { label: 'OFF', minM: 0 },
       { label: '$500K', minM: 0.5 },
@@ -1421,11 +1410,6 @@
       }
     };
 
-    // 4 Horizon Modu:
-    // L (Low):    E: 5m  | V: 30m | C: 5h
-    // M (Medium): E: 15m | V: 90m | C: 15h
-    // H (High):   E: 1h  | V: 6h  | C: 60h
-    // S (Stocks): E: 65m | V: 1D  | C: 1W
     const DEFAULT_HORIZONS = {
       L: { id: 'L', name: 'Low', e: '5m', v: '30m', c: '5h', okxE: '5m', okxV: '30m', eAgg: 1, vAgg: 1, cAgg: 10, volBarsPerDay: 48 },
       M: { id: 'M', name: 'Medium', e: '15m', v: '90m', c: '15h', okxE: '15m', okxV: '30m', eAgg: 1, vAgg: 3, cAgg: 10, volBarsPerDay: 16 },
@@ -1482,21 +1466,21 @@
     }
 
     let state = {
-      universe: 'CRYPTO', // 'CRYPTO' | 'TOKEN' | 'CFD' | 'STOCKS' | 'custom_...'
+      universe: 'CRYPTO',
       customScreeners: [],
-      activeHorizon: 'M', // 'H' | 'M' | 'L' | 'S'
-      activeEvcRole: 'E', // 'E' | 'V' | 'C'
+      activeHorizon: 'M',
+      activeEvcRole: 'E',
       horizons: JSON.parse(JSON.stringify(DEFAULT_HORIZONS)),
       tfEditorTab: 'E',
       chartLayout: 'single',
       activePaneIndex: 0,
       syncSymbol: true,
       syncTimeframe: false,
-      horizonSync: false,
+      horizonSync: true,
       chartPanes: [
-        { id: 0, symbol: 'BTC-USDT', tf: '15m', role: 'E' },
+        { id: 0, symbol: 'BTC-USDT', tf: '15h', role: 'C' },
         { id: 1, symbol: 'BTC-USDT', tf: '90m', role: 'V' },
-        { id: 2, symbol: 'BTC-USDT', tf: '15h', role: 'C' },
+        { id: 2, symbol: 'BTC-USDT', tf: '15m', role: 'E' },
         { id: 3, symbol: 'ETH-USDT', tf: '15m', role: null }
       ],
       direction: 'LONG',
@@ -1587,14 +1571,12 @@
       const mins = parseTimeframeToMinutes(tfStr);
       if (!mins) return '15';
       if (mins === 1440) return '1D';
+      if (mins > 1440 && mins % 1440 === 0 && mins < 10080) return `${mins / 1440}D`;
       if (mins === 10080) return '1W';
+      if (mins > 10080 && mins % 10080 === 0) return `${mins / 10080}W`;
       return String(mins);
     }
 
-    /**
-     * Kullanıcının üst bardan seçtiği/özelleştirdiği E, V, C zaman dilimlerine göre
-     * OKX REST & WebSocket bar tiplerini ve birleştirme çarpanlarını dinamik hesaplar.
-     */
     function deriveDynamicOkxConfig(hObj) {
       const mapTfToOkx = (tfStr) => {
         const mins = parseTimeframeToMinutes(tfStr) || 15;
@@ -1612,11 +1594,8 @@
 
       const eCfg = mapTfToOkx(hObj.e);
       const vCfg = mapTfToOkx(hObj.v);
-      const eMins = parseTimeframeToMinutes(hObj.e) || 15;
       const vMins = parseTimeframeToMinutes(hObj.v) || 90;
       const cMins = parseTimeframeToMinutes(hObj.c) || 900;
-
-      // C barlarını V barlarından veya 1Dutc'den türet
       const cFromVRatio = Math.max(1, Math.round(cMins / Math.max(1, vMins)));
 
       return {
@@ -1658,7 +1637,7 @@
           chartLayout: 'single',
           syncSymbol: true,
           syncTimeframe: false,
-          horizonSync: false,
+          horizonSync: true,
           direction: 'LONG',
           preset: 'ALL',
           activeSystemSlot: null,
@@ -1772,7 +1751,7 @@
       state.chartLayout = prefs.chartLayout || 'single';
       state.syncSymbol = prefs.syncSymbol !== undefined ? prefs.syncSymbol : true;
       state.syncTimeframe = !!prefs.syncTimeframe;
-      state.horizonSync = !!prefs.horizonSync;
+      state.horizonSync = prefs.horizonSync !== undefined ? prefs.horizonSync : true;
       state.direction = prefs.direction || 'LONG';
       state.preset = prefs.preset || 'ALL';
       state.activeSystemSlot = prefs.activeSystemSlot || null;
@@ -1781,12 +1760,21 @@
 
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
       const activeTf = hObj[state.activeEvcRole.toLowerCase()];
-      state.chartPanes = [
-        { id: 0, symbol: state.selectedSymbol, tf: state.horizonSync ? hObj.c : activeTf, role: state.horizonSync ? 'C' : state.activeEvcRole },
-        { id: 1, symbol: state.selectedSymbol, tf: state.horizonSync ? hObj.v : hObj.v, role: state.horizonSync ? 'V' : null },
-        { id: 2, symbol: state.selectedSymbol, tf: state.horizonSync ? hObj.e : hObj.e, role: state.horizonSync ? 'E' : null },
-        { id: 3, symbol: 'ETH-USDT', tf: activeTf, role: null }
-      ];
+      if (state.chartLayout === 'single') {
+        state.chartPanes = [
+          { id: 0, symbol: state.selectedSymbol, tf: activeTf, role: state.activeEvcRole },
+          { id: 1, symbol: state.selectedSymbol, tf: hObj.v, role: 'V' },
+          { id: 2, symbol: state.selectedSymbol, tf: hObj.e, role: 'E' },
+          { id: 3, symbol: 'ETH-USDT', tf: activeTf, role: null }
+        ];
+      } else {
+        state.chartPanes = [
+          { id: 0, symbol: state.selectedSymbol, tf: hObj.c, role: 'C' },
+          { id: 1, symbol: state.selectedSymbol, tf: hObj.v, role: 'V' },
+          { id: 2, symbol: state.selectedSymbol, tf: hObj.e, role: 'E' },
+          { id: 3, symbol: 'ETH-USDT', tf: activeTf, role: null }
+        ];
+      }
 
       document.getElementById('user-google-name').textContent = googleName;
       document.getElementById('user-google-avatar').src = avatarUrl;
@@ -1865,7 +1853,6 @@
           : 'px-2 py-0.5 rounded-[2px] font-mono text-[10px] font-semibold text-ziks-muted hover:text-white transition cursor-pointer';
       });
 
-      // Tablo başlıklarındaki F1 (C), F2 (V), F3 (E) etiketlerini aktif zaman dilimlerine göre güncelle
       const f1Lbl = document.getElementById('th-f1-label');
       const f2Lbl = document.getElementById('th-f2-label');
       const f3Lbl = document.getElementById('th-f3-label');
@@ -1891,7 +1878,7 @@
       state.activeHorizon = hId;
       const hObj = state.horizons[hId];
 
-      if (state.horizonSync) {
+      if (state.chartLayout !== 'single' && (state.horizonSync || !state.syncTimeframe)) {
         const sym = (state.chartPanes[state.activePaneIndex] || state.chartPanes[0]).symbol || state.selectedSymbol;
         state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: hObj.c, role: 'C' };
         state.chartPanes[1] = { ...state.chartPanes[1], symbol: sym, tf: hObj.v, role: 'V' };
@@ -1918,7 +1905,7 @@
       const hObj = state.horizons[state.activeHorizon];
       const nextTf = hObj[role.toLowerCase()];
 
-      if (state.horizonSync) {
+      if (state.chartLayout === 'cve-3' && state.horizonSync) {
         const roleToIdx = { C: 0, V: 1, E: 2 };
         if (roleToIdx[role] !== undefined) {
           state.activePaneIndex = roleToIdx[role];
@@ -2012,7 +1999,7 @@
         hObj.c = valStr;
         state.tfEditorTab = 'C';
       }
-      if (state.horizonSync) {
+      if (state.chartLayout !== 'single' && state.horizonSync) {
         setActiveHorizon(state.activeHorizon);
       } else {
         applyTimeframeToCharts(valStr, state.tfEditorTab);
@@ -2035,7 +2022,7 @@
       const roleKey = state.tfEditorTab.toLowerCase();
       hObj[roleKey] = formatted;
 
-      if (state.horizonSync) {
+      if (state.chartLayout !== 'single' && state.horizonSync) {
         setActiveHorizon(state.activeHorizon);
       } else {
         applyTimeframeToCharts(formatted, state.tfEditorTab);
@@ -2059,7 +2046,7 @@
     function resetHorizonToDefault() {
       const hId = state.activeHorizon;
       state.horizons[hId] = JSON.parse(JSON.stringify(DEFAULT_HORIZONS[hId]));
-      if (state.horizonSync) {
+      if (state.chartLayout !== 'single' && state.horizonSync) {
         setActiveHorizon(hId);
       } else {
         const hObj = state.horizons[hId];
@@ -2073,12 +2060,70 @@
     }
 
     // =========================================================================
-    // 6. MULTI-CHART LAYOUTS, HORIZON SYNC & DM CHARTS PROXY INTEGRATION
+    // 6. MULTI-CHART LAYOUTS, SEQUENTIAL IFRAME STORAGE PRIMING & DM CHARTS
     // =========================================================================
+    let chartRenderGeneration = 0;
+
     function buildDmChartUrl(symbol, tfStr) {
       const dmSym = formatDmSymbol(symbol);
       const interval = formatDmInterval(tfStr);
-      return `/chart/?symbol=${encodeURIComponent(dmSym)}&interval=${encodeURIComponent(interval)}`;
+      return `/chart/?symbol=${encodeURIComponent(dmSym)}&interval=${encodeURIComponent(interval)}&resolution=${encodeURIComponent(interval)}`;
+    }
+
+    /**
+     * DM Charts (/chart/) aynı origin üzerinde yerel depolamayı (localStorage) paylaşır.
+     * Birden fazla iframe aynı anda açıldığında birbirinin resolution/symbol değerini ezmemesi için
+     * her pane yüklenmeden önce localStorage ilgili pane'in çözünürlüğüne ayarlanır ve
+     * iframe'ler sırayla (sequential) yüklenir.
+     */
+    function primeLocalStorageForPane(dmSym, interval) {
+      try {
+        localStorage.setItem('tradingview.chart.lastUsedTimeBasedResolution', interval);
+        localStorage.setItem('tv_last_symbol', dmSym);
+        localStorage.setItem('tv_last_interval', interval);
+
+        // Eğer DM Charts son kullanılan sembol/çözünürlüğü kendi JSON anahtarlarında tutuyorsa onları da güncelle
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (k.includes('lastUsedTimeBasedResolution') || k.endsWith('.resolution')) {
+            localStorage.setItem(k, interval);
+          }
+        }
+      } catch {}
+    }
+
+    function pushSymbolAndResolutionToIframe(frame, dmSym, interval) {
+      if (!frame) return;
+      try {
+        frame.contentWindow?.postMessage({
+          type: 'SET_SYMBOL',
+          symbol: dmSym,
+          interval: interval,
+          resolution: interval
+        }, '*');
+        frame.contentWindow?.postMessage({
+          name: 'set-symbol',
+          data: { symbol: dmSym, resolution: interval }
+        }, '*');
+      } catch {}
+
+      try {
+        const win = frame.contentWindow;
+        if (!win) return;
+        const widget = win.tvWidget || win.widget || win.chartWidget;
+        if (widget && typeof widget.activeChart === 'function') {
+          const chart = widget.activeChart();
+          if (chart) {
+            if (typeof chart.setSymbol === 'function') {
+              chart.setSymbol(dmSym);
+            }
+            if (typeof chart.setResolution === 'function') {
+              chart.setResolution(interval);
+            }
+          }
+        }
+      } catch {}
     }
 
     function toggleLayoutPopover(e) {
@@ -2114,12 +2159,23 @@
         state.activePaneIndex = 0;
       }
 
-      if (state.horizonSync && layoutId === 'cve-3') {
-        const hObj = state.horizons[state.activeHorizon];
-        const sym = state.selectedSymbol;
-        state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: hObj.c, role: 'C' };
-        state.chartPanes[1] = { ...state.chartPanes[1], symbol: sym, tf: hObj.v, role: 'V' };
-        state.chartPanes[2] = { ...state.chartPanes[2], symbol: sym, tf: hObj.e, role: 'E' };
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const sym = state.selectedSymbol;
+
+      if (layoutId === 'single') {
+        const activeTf = hObj[state.activeEvcRole.toLowerCase()];
+        state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: activeTf, role: state.activeEvcRole };
+      } else if (layoutId === 'cols-2' || layoutId === 'rows-2') {
+        if (!state.syncTimeframe) {
+          state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: hObj.v, role: 'V' };
+          state.chartPanes[1] = { ...state.chartPanes[1], symbol: sym, tf: hObj.e, role: 'E' };
+        }
+      } else if (layoutId === 'cve-3' || layoutId === 'grid-2x2') {
+        if (!state.syncTimeframe) {
+          state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: hObj.c, role: 'C' };
+          state.chartPanes[1] = { ...state.chartPanes[1], symbol: sym, tf: hObj.v, role: 'V' };
+          state.chartPanes[2] = { ...state.chartPanes[2], symbol: sym, tf: hObj.e, role: 'E' };
+        }
       }
 
       syncLayoutSetupUI();
@@ -2187,20 +2243,20 @@
 
       const layout = state.chartLayout;
       let visibleCount = 1;
-      let gridClass = 'flex-1 w-full h-full grid grid-cols-1 grid-rows-1 gap-[2px] bg-ziks-border p-[2px] overflow-hidden';
+      let gridClass = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 grid-rows-1 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
 
       if (layout === 'cols-2') {
         visibleCount = 2;
-        gridClass = 'flex-1 w-full h-full grid grid-cols-1 md:grid-cols-2 grid-rows-2 md:grid-rows-1 gap-[2px] bg-ziks-border p-[2px] overflow-hidden';
+        gridClass = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 md:grid-cols-2 grid-rows-2 md:grid-rows-1 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
       } else if (layout === 'rows-2') {
         visibleCount = 2;
-        gridClass = 'flex-1 w-full h-full grid grid-cols-1 grid-rows-2 gap-[2px] bg-ziks-border p-[2px] overflow-hidden';
+        gridClass = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 grid-rows-2 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
       } else if (layout === 'cve-3') {
         visibleCount = 3;
-        gridClass = 'flex-1 w-full h-full grid grid-cols-1 md:grid-cols-12 grid-rows-3 md:grid-rows-2 gap-[2px] bg-ziks-border p-[2px] overflow-hidden';
+        gridClass = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 md:grid-cols-12 grid-rows-3 md:grid-rows-2 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
       } else if (layout === 'grid-2x2') {
         visibleCount = 4;
-        gridClass = 'flex-1 w-full h-full grid grid-cols-1 md:grid-cols-2 grid-rows-4 md:grid-rows-2 gap-[2px] bg-ziks-border p-[2px] overflow-hidden';
+        gridClass = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 md:grid-cols-2 grid-rows-4 md:grid-rows-2 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
       }
 
       container.className = gridClass;
@@ -2219,6 +2275,9 @@
         });
         return;
       }
+
+      chartRenderGeneration++;
+      const currentGen = chartRenderGeneration;
 
       const panesHtml = [];
       for (let i = 0; i < visibleCount; i++) {
@@ -2243,7 +2302,7 @@
           <div
             data-pane-idx="${i}"
             onclick="activateChartPane(${i})"
-            class="dm-chart-pane ${spanClass} relative flex flex-col bg-ziks-bg border ${isActive ? 'border-[#2962ff]' : 'border-transparent'} overflow-hidden"
+            class="dm-chart-pane ${spanClass} min-w-0 min-h-0 h-full relative flex flex-col bg-ziks-bg border ${isActive ? 'border-[#2962ff]' : 'border-transparent'} overflow-hidden"
           >
             <div class="pane-header-bar h-[22px] px-2 ${isActive ? 'bg-[#172136]' : 'bg-ziks-panel'} border-b border-ziks-border flex items-center justify-between text-[10px] font-mono shrink-0 cursor-pointer">
               <div class="flex items-center gap-1.5">
@@ -2255,8 +2314,9 @@
             </div>
             <iframe
               id="dmcharts-frame-${i}"
-              src="${url}"
-              class="flex-1 w-full h-full border-0 block"
+              data-src="${url}"
+              src="about:blank"
+              class="flex-1 min-h-0 w-full h-full border-0 block"
               allow="clipboard-read; clipboard-write; fullscreen"
               loading="eager"
               title="DM Charts Pane ${i + 1}"
@@ -2267,19 +2327,36 @@
 
       container.innerHTML = panesHtml.join('');
 
-      for (let i = 0; i < visibleCount; i++) {
-        const pane = state.chartPanes[i] || state.chartPanes[0];
-        const frame = document.getElementById(`dmcharts-frame-${i}`);
-        if (frame) {
-          try {
-            frame.contentWindow?.postMessage({
-              type: 'SET_SYMBOL',
-              symbol: formatDmSymbol(pane.symbol),
-              interval: formatDmInterval(pane.tf)
-            }, '*');
-          } catch {}
-        }
-      }
+      // Her pane'i kendi localStorage çözünürlüğü ile sırayla yükle (60h / HYPEUSDT çakışmasını önler)
+      const loadPaneSequentially = (idx) => {
+        if (currentGen !== chartRenderGeneration || idx >= visibleCount) return;
+        const pane = state.chartPanes[idx] || state.chartPanes[0];
+        const frame = document.getElementById(`dmcharts-frame-${idx}`);
+        if (!frame) return;
+
+        const dmSym = formatDmSymbol(pane.symbol);
+        const interval = formatDmInterval(pane.tf);
+        primeLocalStorageForPane(dmSym, interval);
+
+        let nextTriggered = false;
+        const triggerNext = () => {
+          if (nextTriggered) return;
+          nextTriggered = true;
+          setTimeout(() => loadPaneSequentially(idx + 1), 80);
+        };
+
+        frame.onload = () => {
+          pushSymbolAndResolutionToIframe(frame, dmSym, interval);
+          setTimeout(() => pushSymbolAndResolutionToIframe(frame, dmSym, interval), 550);
+          setTimeout(() => pushSymbolAndResolutionToIframe(frame, dmSym, interval), 1400);
+          triggerNext();
+        };
+
+        setTimeout(triggerNext, 650);
+        frame.src = frame.dataset.src;
+      };
+
+      loadPaneSequentially(0);
 
       if (dmFixedWindow && !dmFixedWindow.closed) {
         const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
@@ -2482,12 +2559,6 @@
       return out;
     }
 
-    /**
-     * ABD Seans Açılışına (09:30 EST / America/New_York) Göre Gerçek 65m Blok Üretici:
-     * 09:30 - 16:00 NY saati (390 dakika) = tam 6 adet 65 dakikalık seans mumu:
-     * Blok 0: 09:30–10:35 | Blok 1: 10:35–11:40 | Blok 2: 11:40–12:45
-     * Blok 3: 12:45–13:50 | Blok 4: 13:50–14:55 | Blok 5: 14:55–16:00
-     */
     const nyTimeFormatter = new Intl.DateTimeFormat('en-US', {
       timeZone: 'America/New_York',
       year: 'numeric',
@@ -2517,7 +2588,6 @@
     function buildUsSession65mBars(bars15m) {
       if (!bars15m || !bars15m.length) return [];
 
-      // Önce düzenli seans (09:30 = 570 dk ile 16:00 = 960 dk arası) mumlarını 65m bloklara grupla
       const regularBlocks = new Map();
       for (const b of bars15m) {
         const { dateKey, minsFromMidnight } = getNySessionParts(b.ts);
@@ -2549,8 +2619,6 @@
       if (regularOut.length >= 6) {
         return regularOut;
       }
-
-      // Eğer gelen veri yalnızca uzatılmış seans veya farklı saat dilimindeyse 4x15m bloklarına düş
       return aggregateCandles(bars15m, 4);
     }
 
@@ -2581,10 +2649,6 @@
       return sma;
     }
 
-    /**
-     * 21 Periyotluk Ortalama Mum Aralığı (ADR 21 %):
-     * Seçili zaman dilimi (V, E veya C) mumlarından son 21 mumun ((High - Low) / Close * 100) ortalaması
-     */
     function computeAdr21Pct(bars) {
       if (!bars || !bars.length) return 0.5;
       const slice = bars.slice(-21);
@@ -2599,14 +2663,10 @@
       return validCount > 0 ? Math.max(0.05, sumPct / validCount) : 0.5;
     }
 
-    /**
-     * Belirtilen mum serisi ve lookback penceresi için net/yönlü değişim, mutlak aralık (ABS),
-     * maksimum tek mum sıçraması (spike) ve maksimum geri çekilme (pullback) metrikleri
-     */
     function computeLookbackMetrics(bars, lookback, isLong) {
       const n = bars.length;
       if (n < 2) {
-        return { netPct: 0, dirPct: 0, absRangePct: 0, maxSingleBarPct: 0, maxPullbackPct: 0 };
+        return { netPct: 0, dirPct: 0, absRangePct: 0, maxSingleBarPct: 0, maxPullbackPct: 0, efficiency: 0 };
       }
       const eff = Math.min(lookback, n - 1);
       const startBar = bars[n - 1 - eff];
@@ -2624,13 +2684,18 @@
       let runningPeak = slice[0].c;
       let runningTrough = slice[0].c;
       let maxPullbackPct = 0;
+      let sumAbsStep = 0;
 
-      for (const b of slice) {
+      for (let i = 0; i < slice.length; i++) {
+        const b = slice[i];
         if (b.h > highestHigh) highestHigh = b.h;
         if (b.l < lowestLow) lowestLow = b.l;
         if (b.c > 0) {
           const barRangePct = ((b.h - b.l) / b.c) * 100;
           if (barRangePct > maxSingleBarPct) maxSingleBarPct = barRangePct;
+        }
+        if (i > 0) {
+          sumAbsStep += Math.abs(b.c - slice[i - 1].c);
         }
         if (isLong) {
           if (b.h > runningPeak) runningPeak = b.h;
@@ -2647,8 +2712,10 @@
         }
       }
 
+      const netAbsMove = Math.abs(slice[slice.length - 1].c - slice[0].c);
+      const efficiency = sumAbsStep > 0 ? (netAbsMove / sumAbsStep) : 0;
       const absRangePct = lowestLow > 0 ? ((highestHigh - lowestLow) / lowestLow) * 100 : 0;
-      return { netPct, dirPct, absRangePct, maxSingleBarPct, maxPullbackPct };
+      return { netPct, dirPct, absRangePct, maxSingleBarPct, maxPullbackPct, efficiency };
     }
 
     function analyzeStructure(candles, isLong) {
@@ -2657,7 +2724,7 @@
         return {
           lastClose: candles[n - 1]?.c || 0,
           ema5: 0, ema10: 0, ema20: 0, sma50: 0,
-          aligned: false, above50: false, coilSpreadPct: 99
+          aligned: false, trendOk: false, above50: false, coilSpreadPct: 99
         };
       }
       const closes = candles.map(b => b.c);
@@ -2682,8 +2749,11 @@
         : (lastClose < ema20 && ema20 < sma50 && ema5 <= ema10 * 1.004);
 
       const above50 = isLong ? (lastClose > sma50) : (lastClose < sma50);
+      const trendOk = isLong
+        ? (lastClose >= ema20 && ema10 >= ema20 * 0.995)
+        : (lastClose <= ema20 && ema10 <= ema20 * 1.005);
 
-      return { lastClose, ema5, ema10, ema20, sma50, aligned, above50, coilSpreadPct };
+      return { lastClose, ema5, ema10, ema20, sma50, aligned, trendOk, above50, coilSpreadPct };
     }
 
     // =========================================================================
@@ -3313,9 +3383,6 @@
       setProgress(100);
     }
 
-    // =========================================================================
-    // 11B. ABD HİSSELERİ (/api/stocks?symbol=NVDA&tf=15m & tf=1d + 65m SESSION)
-    // =========================================================================
     function parseNormalizedStockBars(rawJson) {
       const arr = Array.isArray(rawJson)
         ? rawJson
@@ -3349,7 +3416,6 @@
       let bars15m = [];
       let bars1d = [];
 
-      // 1. Öncelik: Sunucudaki /api/stocks?symbol=NVDA&tf=15m ve tf=1d (Alpaca/IEX) uç noktaları
       try {
         const [res15m, res1d] = await Promise.all([
           fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=15m`, 3000),
@@ -3365,7 +3431,6 @@
         }
       } catch {}
 
-      // 2. Yedek: Eğer /api/stocks bu ortamda yanıt vermediyse biquote.io üzerinden tamamla
       if (bars15m.length < 12 || bars1d.length < 10) {
         try {
           const [fb1h, fb1d] = await Promise.all([
@@ -3385,7 +3450,6 @@
 
       if (bars15m.length < 8 && bars1d.length < 8) return null;
 
-      // 09:30 EST seans açılışına göre gerçek 65m mumları üret
       const bars65m = buildUsSession65mBars(bars15m);
       const bars1h = aggregateCandles(bars15m, 4);
       const bars1w = aggregateCandles(bars1d, 5);
@@ -3472,10 +3536,6 @@
       return { symbol: item.symbol, base: item.symbol, category: item.cat, tvSymbol: item.tv, isOtc: item.isOtc, bars1h, bars4h, bars1d, bars1w };
     }
 
-    /**
-     * STOCKS ve CFD varlıklarını kullanıcının üst bardan seçtiği aktif E, V, C
-     * zaman dilimlerine göre dinamik olarak E-V-C mum serilerine dönüştürür.
-     */
     function buildDynamicBarsForAsset(rawItem) {
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
 
@@ -3674,14 +3734,11 @@
       const vBars = asset.vBars && asset.vBars.length ? asset.vBars : eBars;
       const cBars = asset.cBars && asset.cBars.length ? asset.cBars : vBars;
 
-      // 1. Seçili V (Validation) zaman dilimi mumlarından 21 periyotluk ortalama mum aralığı (ADR_V %)
-      // Ayrıca aktif E ve C zaman dilimlerinin 21 periyotluk ADR_E % ve ADR_C % değerleri
       const adrEPct = computeAdr21Pct(eBars);
       const adrVPct = computeAdr21Pct(vBars);
       const adrCPct = computeAdr21Pct(cBars);
 
-      // 2. F1, F2, F3 Dinamik E-V-C Hesaplamaları:
-      // - F1 (Context Gücü): Aktif C zaman dilimindeki son 25 mumluk ana trend genişlemesi (% ve ADR_C katı)
+      // F1 (Context Gücü): Aktif C zaman dilimindeki son 25 mumluk ana trend genişlemesi
       const cWin = computeLookbackMetrics(cBars, 25, isLong);
       const f1NetPct = cWin.netPct;
       const f1DirPct = cWin.dirPct;
@@ -3689,7 +3746,7 @@
       const f1AdrMult = Math.abs(f1NetPct) / denomC;
       const f1DirAdr = f1DirPct / denomC;
 
-      // - F2 (Validation Yapısı): Aktif V zaman dilimindeki son 30 mumluk değişim / 30C ABS ve düzenlilik
+      // F2 (Validation Yapısı): Aktif V zaman dilimindeki son 30 mumluk değişim ve düzenlilik
       const vWin = computeLookbackMetrics(vBars, 30, isLong);
       const f2NetPct = vWin.netPct;
       const f2DirPct = vWin.dirPct;
@@ -3698,7 +3755,7 @@
       const f2AdrMult = Math.abs(f2NetPct) / denomV;
       const f2DirAdr = f2DirPct / denomV;
 
-      // - F3 (Entry Tetikleyicisi): Aktif E zaman dilimindeki son 8-10 mumluk taze itki (8C PUSH / Expansion)
+      // F3 (Entry Tetikleyicisi): Aktif E zaman dilimindeki son 9 mumluk taze itki (8C PUSH)
       const eWin = computeLookbackMetrics(eBars, 9, isLong);
       const f3NetPct = eWin.netPct;
       const f3DirPct = eWin.dirPct;
@@ -3706,10 +3763,9 @@
       const f3AdrMult = Math.abs(f3NetPct) / denomE;
       const f3DirAdr = f3DirPct / denomE;
 
-      // Bileşik normalize E-V-C skoru (S04 Market Leaders ve sıralama için)
+      // Bileşik normalize E-V-C skoru
       const compositeAdrScore = (f1DirAdr * 0.35) + (f2DirAdr * 0.40) + (f3DirAdr * 0.25);
 
-      // 7 Günlük Ortalama Dolar Hacmi ($M)
       let avgDollarVol7d = 0;
       if (!asset.isOtc) {
         const vol24 = wsEngine.vol24hMap.get(asset.symbol);
@@ -3729,7 +3785,6 @@
       const eStruct = analyzeStructure(eBars, isLong);
       const lastPrice = eStruct.lastClose || vStruct.lastClose || 0;
 
-      // Multi-Timeframe EMA (1H:10, 1H:20, 1D:10, 1D:20, 1W:10, 1W:20)
       const bars1hRef = asset.bars1h || (state.activeHorizon === 'H' ? eBars : vBars);
       const bars1dRef = asset.bars1d || (cBars.length >= 10 ? cBars : vBars);
       const bars1wRef = asset.bars1w || aggregateCandles(bars1dRef, 5);
@@ -3744,23 +3799,26 @@
       };
 
       // =======================================================================
-      // DİNAMİK E-V-C S01 – S04 FORMASYON KURALLARI
+      // GÜVENİLİR & YÖN TUTARLI E-V-C S01 – S04 FORMASYON KURALLARI
       // =======================================================================
       const vSpikeAdrRatio = vWin.maxSingleBarPct / denomV;
       const vPullbackAdrRatio = vWin.maxPullbackPct / denomV;
       const vCoilAdrRatio = vStruct.coilSpreadPct / denomV;
+      const vEfficiency = vWin.efficiency;
 
-      // S01: F1 (C Context) ve F2 (V Validation) güçlü yönde uzamış + F3 (aktif E diliminde) momentumu devam ettiriyor
-      const isS01 = f1DirAdr >= 1.8 && f2DirAdr >= 1.5 && f3DirAdr >= 0.45 && (cStruct.above50 || vStruct.above50);
+      // S01 (Uzayan Trend): C ve V yön uyumlu ve güçlü uzamış, E devam ettiriyor
+      const isS01 = f1DirAdr >= 1.1 && f2DirAdr >= 0.9 && f3DirAdr >= 0.25 && cStruct.trendOk && vStruct.trendOk;
 
-      // S02: Aktif V diliminde ani tek mumluk sıçrama (spike) yapmadan istikrarlı ilerleyen temiz trend
-      const isS02 = f2DirAdr >= 1.4 && f3DirAdr >= 0.25 && vSpikeAdrRatio <= 2.1 && vPullbackAdrRatio <= 3.0 && vStruct.above50;
+      // S02 (İstikrarlı Non-Spike Trend): V diliminde tek mumluk blow-off spike yapmadan
+      // yüksek Kaufman Efficiency Ratio (ER >= 0.28) ile merdiven gibi düzenli ilerleyen temiz trendler
+      const isS02 = f2DirAdr >= 0.85 && f1DirAdr >= 0.35 && f3DirAdr >= 0.05 && vSpikeAdrRatio <= 2.9 && vEfficiency >= 0.28 && vStruct.trendOk;
 
-      // S03: Aktif V diliminde dar sıkışma (coil) sonrası aktif E diliminde (8C PUSH > 1.5x ADR_E) yeni kopuş yapan taze itki
-      const isS03 = vCoilAdrRatio <= 1.85 && f3DirPct > (1.5 * denomE) && (cStruct.above50 || vStruct.above50);
+      // S03 (Taze Sıkışma İtkisi): Ana trend (C) yönü desteklerken V diliminde dar sıkışma sonrası
+      // E diliminde (9 bar >= 0.9x ADR_E) yön uyumlu taze kopuş başlatan itkiler
+      const isS03 = f1DirAdr >= 0.4 && cStruct.trendOk && vCoilAdrRatio <= 2.5 && f3DirAdr >= 0.9 && eStruct.trendOk;
 
-      // S04: Aktif E-V-C ölçeğinde en yüksek normalize puana sahip lider varlıklar
-      const isS04 = compositeAdrScore >= 2.0 && f2DirAdr > 0 && f3DirAdr > 0;
+      // S04 (Piyasa Liderleri): Seçili yönde C, V ve E üçlüsünün tamamında en yüksek bileşik güce sahip liderler
+      const isS04 = compositeAdrScore >= 1.3 && f1DirAdr >= 0.6 && f2DirAdr >= 0.6 && f3DirAdr >= 0.25;
 
       const open24 = wsEngine.open24hMap.get(asset.symbol);
       const change24Pct = (open24 && open24 > 0 && lastPrice > 0)
@@ -3833,11 +3891,10 @@
       state.universe = sourceId;
       document.getElementById('screener-source-menu').classList.add('hidden');
 
-      // STOCKS seçildiğinde otomatik olarak Stocks seans profiline (S: E:65m | V:1D | C:1W) geçiş yap
       if (sourceId === 'STOCKS' && state.activeHorizon !== 'S') {
         state.activeHorizon = 'S';
         const hObj = state.horizons.S;
-        if (state.horizonSync) {
+        if (state.chartLayout !== 'single' && state.horizonSync) {
           const sym = (state.chartPanes[state.activePaneIndex] || state.chartPanes[0]).symbol || state.selectedSymbol;
           state.chartPanes[0] = { ...state.chartPanes[0], symbol: sym, tf: hObj.c, role: 'C' };
           state.chartPanes[1] = { ...state.chartPanes[1], symbol: sym, tf: hObj.v, role: 'V' };
@@ -3874,7 +3931,6 @@
       }
     }
 
-    // SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR]
     function syncSystemSlotButtonsUI() {
       [1, 2, 3, 4].forEach(num => {
         const btn = document.getElementById(`sys-slot-${num}`);
@@ -4021,10 +4077,10 @@
     function bindEvcHoverTooltips() {
       const tooltip = document.getElementById('evc-hover-tooltip');
       const descriptions = {
-        S01: (hObj) => `<div class="font-mono font-bold text-[#34d399] mb-0.5">S01 · Uzayan Trend (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>F1 (${hObj.c}) ve F2 (${hObj.v}) güçlü yönde uzamış ve F3 (${hObj.e}) momentumu devam ettiriyor.</div>`,
-        S02: (hObj) => `<div class="font-mono font-bold text-[#699bff] mb-0.5">S02 · İstikrarlı Non-Spike (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Aktif ${hObj.v} diliminde tek mumluk ani sıçrama (spike) yapmadan tek yönde düzenli ilerleyen temiz trendler.</div>`,
-        S03: (hObj) => `<div class="font-mono font-bold text-amber-300 mb-0.5">S03 · Taze Sıkışma İtkisi (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Aktif ${hObj.v} diliminde dar sıkışma sonrası ${hObj.e} diliminde (8C PUSH &gt; 1.5× ADR_E) yeni kopuş yapan taze itkiler.</div>`,
-        S04: (hObj) => `<div class="font-mono font-bold text-white mb-0.5">S04 · Piyasa Liderleri (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Seçili yönde (${state.direction}) aktif E-V-C ölçeğinde en yüksek normalize puana sahip lider varlıklar.</div>`
+        S01: (hObj) => `<div class="font-mono font-bold text-[#34d399] mb-0.5">S01 · Uzayan Trend (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>F1 (${hObj.c} ≥ 1.1×) ve F2 (${hObj.v} ≥ 0.9×) seçili yönde hizalı uzamış, F3 (${hObj.e}) momentumu devam ettiriyor.</div>`,
+        S02: (hObj) => `<div class="font-mono font-bold text-[#699bff] mb-0.5">S02 · İstikrarlı Non-Spike (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>${hObj.v} diliminde tek mumluk ani sıçrama (≤ 2.9×) yapmadan yüksek verimlilikle (ER ≥ 0.28) düzenli ilerleyen temiz trendler.</div>`,
+        S03: (hObj) => `<div class="font-mono font-bold text-amber-300 mb-0.5">S03 · Taze Sıkışma İtkisi (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Ana yön (${hObj.c}) uyumluyken ${hObj.v} diliminde EMA sıkışması sonrası ${hObj.e} diliminde (≥ 0.9× ADR_E) taze kopuş yapan itkiler.</div>`,
+        S04: (hObj) => `<div class="font-mono font-bold text-white mb-0.5">S04 · Piyasa Liderleri (${hObj.e} · ${hObj.v} · ${hObj.c})</div><div>Seçili yönde (${state.direction}) C, V ve E üçlüsünün tamamında en yüksek bileşik ADR gücüne (≥ 1.3) sahip lider varlıklar.</div>`
       };
 
       document.querySelectorAll('[data-evc-tip]').forEach(btn => {
@@ -4035,7 +4091,7 @@
           tooltip.innerHTML = descriptions[key](hObj);
           tooltip.classList.remove('hidden');
           const rect = btn.getBoundingClientRect();
-          tooltip.style.left = `${Math.min(window.innerWidth - 295, Math.max(8, rect.left))}px`;
+          tooltip.style.left = `${Math.min(window.innerWidth - 305, Math.max(8, rect.left))}px`;
           tooltip.style.top = `${Math.max(42, rect.top - tooltip.offsetHeight - 6)}px`;
         });
         btn.addEventListener('mouseleave', () => {
@@ -4392,7 +4448,6 @@
             }
           }
 
-          // Seçili V zaman diliminden hesaplanan 21 periyotluk ADR_V % filtresi
           if (prof.adrEnabled) {
             if (r.adrVPct < prof.adrMinPct) return false;
           }
