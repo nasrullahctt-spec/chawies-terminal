@@ -23,7 +23,7 @@
   </style>
 
   <!-- ======================================================================= -->
-  <!-- 0. GLOBAL SAFE WEBSOCKET GUARD & CRYPTO/FOREX ROUTE PROTECTOR            -->
+  <!-- 0. GLOBAL SAFE WEBSOCKET GUARD, EXPONENTIAL BACKOFF & ROUTE PROTECTOR  -->
   <!-- ======================================================================= -->
   <script>
     (function () {
@@ -35,12 +35,33 @@
         'AXS', 'EOS', 'XLM', 'XMR', 'ETC', 'RENDER', 'TAO', 'JUP', 'PYTH', 'WLD'
       ]);
 
+      // Exponential Backoff (2s -> 5s -> 10s) ve Maksimum 3 Hata Sonrası Kalıcı Susturma Kaydı
+      const BACKOFF_SCHEDULE_MS = [2000, 5000, 10000];
+      const MAX_WS_FAILURES = 3;
+      const endpointHealthRegistry = window.__CHAWIES_WS_HEALTH__ || new Map();
+      window.__CHAWIES_WS_HEALTH__ = endpointHealthRegistry;
+
+      function getEndpointHealth(urlStr) {
+        let key = String(urlStr || '').trim();
+        try {
+          const parsed = new URL(key, window.location.origin);
+          key = `${parsed.host}${parsed.pathname}${parsed.search}`;
+        } catch {}
+        if (!endpointHealthRegistry.has(key)) {
+          endpointHealthRegistry.set(key, {
+            failCount: 0,
+            nextAllowedAt: 0,
+            disabled: false
+          });
+        }
+        return endpointHealthRegistry.get(key);
+      }
+
       function isCryptoRouteCandidate(urlStr) {
         if (!urlStr) return false;
         const upper = String(urlStr).toUpperCase();
         if (upper.includes('USDT') || upper.includes('USDC') || upper.includes('OKX')) return true;
         if (window.__CHAWIES_ACTIVE_ASSET_TYPE === 'CRYPTO' || window.__CHAWIES_ACTIVE_ASSET_TYPE === 'TOKEN') {
-          // Forex paritesi açıkça belirtilmemişse kripto kabul et
           const hasExplicitFx = /(EURUSD|GBPUSD|USDJPY|USDCAD|AUDUSD|NZDUSD|USDCHF|USDTRY|EURJPY|GBPJPY|XAUUSD|XAGUSD|US500|US100|US30|GER40|DXY|USOIL)/.test(upper);
           if (!hasExplicitFx) return true;
         }
@@ -54,12 +75,11 @@
       window.safeCloseWebSocket = function safeCloseWebSocket(ws, code = 1000, reason = 'Normal Closure') {
         if (!ws) return;
         try {
-          // Zaten kapanıyor veya kapalıysa işlem yapma
+          if (ws.__isInertStub) return;
           if (ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
             return;
           }
-          // CONNECTING (readyState === 0) aşamasındaki soketi doğrudan .close() ile kapatma!
-          // Bağlantı açıldıktan (open) hemen sonra güvenli şekilde kapat.
+          // CONNECTING (readyState === 0) aşamasındaki soketi doğrudan kapatma; açıldığında güvenli kapat
           if (ws.readyState === WebSocket.CONNECTING) {
             if (ws.__deferredCloseAttached) return;
             ws.__deferredCloseAttached = true;
@@ -78,6 +98,33 @@
         } catch {}
       };
 
+      function createPassiveClosedSocketStub(url, NativeWebSocket) {
+        const listeners = { open: [], message: [], error: [], close: [] };
+        const stub = {
+          __isInertStub: true,
+          url: String(url || ''),
+          readyState: NativeWebSocket.CLOSED,
+          bufferedAmount: 0,
+          extensions: '',
+          protocol: '',
+          binaryType: 'blob',
+          onopen: null,
+          onmessage: null,
+          onerror: null,
+          onclose: null,
+          send: function () {},
+          close: function () {},
+          addEventListener: function (type, fn) {
+            if (listeners[type] && typeof fn === 'function') listeners[type].push(fn);
+          },
+          removeEventListener: function (type, fn) {
+            if (listeners[type]) listeners[type] = listeners[type].filter(f => f !== fn);
+          },
+          dispatchEvent: function () { return false; }
+        };
+        return stub;
+      }
+
       window.installSafeWebSocketGuard = function installSafeWebSocketGuard(targetWin) {
         if (!targetWin || !targetWin.WebSocket || targetWin.__safeWsGuardInstalled) return;
         targetWin.__safeWsGuardInstalled = true;
@@ -86,9 +133,98 @@
         function GuardedWebSocket(url, protocols) {
           let normalizedUrl = String(url || '');
 
-          // Kripto / Forex olmayan paritelerin yanlışlıkla /forex/ws soketine yönlenmesini düzelt
           if (normalizedUrl.includes('/forex/ws') && isCryptoRouteCandidate(normalizedUrl)) {
             normalizedUrl = normalizedUrl.replace('/forex/ws', '/crypto/ws');
+          }
+
+          const health = getEndpointHealth(normalizedUrl);
+
+          // 3 başarısız denemeden sonra bu endpoint'i kalıcı olarak durdur ve sessizce pasife al
+          if (health.disabled) {
+            return createPassiveClosedSocketStub(normalizedUrl, NativeWebSocket);
+          }
+
+          const now = Date.now();
+          const waitBeforeConnectMs = Math.max(0, health.nextAllowedAt - now);
+
+          // Eğer Exponential Backoff bekleme süresi içindeyse, soketi gecikmeli başlatan güvenli proxy döndür
+          if (waitBeforeConnectMs > 0) {
+            let realWs = null;
+            let userClosed = false;
+            const bufferedSends = [];
+            const extListeners = { open: [], message: [], error: [], close: [] };
+
+            const proxyWs = {
+              url: normalizedUrl,
+              readyState: NativeWebSocket.CONNECTING,
+              bufferedAmount: 0,
+              extensions: '',
+              protocol: '',
+              binaryType: 'blob',
+              onopen: null,
+              onmessage: null,
+              onerror: null,
+              onclose: null,
+              send: function (data) {
+                if (userClosed) return;
+                if (realWs && realWs.readyState === NativeWebSocket.OPEN) {
+                  realWs.send(data);
+                } else if (bufferedSends.length < 20) {
+                  bufferedSends.push(data);
+                }
+              },
+              close: function (code = 1000, reason = 'Normal Closure') {
+                userClosed = true;
+                proxyWs.readyState = NativeWebSocket.CLOSED;
+                if (realWs) {
+                  window.safeCloseWebSocket(realWs, code, reason);
+                }
+              },
+              addEventListener: function (type, fn) {
+                if (extListeners[type] && typeof fn === 'function') extListeners[type].push(fn);
+                if (realWs) realWs.addEventListener(type, fn);
+              },
+              removeEventListener: function (type, fn) {
+                if (extListeners[type]) extListeners[type] = extListeners[type].filter(f => f !== fn);
+                if (realWs) realWs.removeEventListener(type, fn);
+              }
+            };
+
+            setTimeout(() => {
+              if (userClosed || health.disabled) {
+                proxyWs.readyState = NativeWebSocket.CLOSED;
+                return;
+              }
+              realWs = new GuardedWebSocket(normalizedUrl, protocols);
+              realWs.binaryType = proxyWs.binaryType;
+
+              realWs.addEventListener('open', (ev) => {
+                proxyWs.readyState = NativeWebSocket.OPEN;
+                while (bufferedSends.length > 0) {
+                  try { realWs.send(bufferedSends.shift()); } catch {}
+                }
+                if (typeof proxyWs.onopen === 'function') proxyWs.onopen(ev);
+                extListeners.open.forEach(fn => { try { fn(ev); } catch {} });
+              });
+
+              realWs.addEventListener('message', (ev) => {
+                if (typeof proxyWs.onmessage === 'function') proxyWs.onmessage(ev);
+                extListeners.message.forEach(fn => { try { fn(ev); } catch {} });
+              });
+
+              realWs.addEventListener('error', (ev) => {
+                if (typeof proxyWs.onerror === 'function') proxyWs.onerror(ev);
+                extListeners.error.forEach(fn => { try { fn(ev); } catch {} });
+              });
+
+              realWs.addEventListener('close', (ev) => {
+                proxyWs.readyState = NativeWebSocket.CLOSED;
+                if (typeof proxyWs.onclose === 'function') proxyWs.onclose(ev);
+                extListeners.close.forEach(fn => { try { fn(ev); } catch {} });
+              });
+            }, waitBeforeConnectMs);
+
+            return proxyWs;
           }
 
           const ws = protocols !== undefined
@@ -98,15 +234,40 @@
           const nativeClose = ws.close.bind(ws);
           const nativeSend = ws.send.bind(ws);
           let pendingCloseArgs = null;
+          let didOpen = false;
+          let intentionalClose = false;
+
+          ws.addEventListener('open', function () {
+            didOpen = true;
+            health.failCount = 0;
+            health.nextAllowedAt = 0;
+          });
+
+          ws.addEventListener('close', function (evt) {
+            if (intentionalClose || (evt && (evt.code === 1000 || evt.code === 1001))) {
+              return;
+            }
+            if (!didOpen || (evt && evt.code !== 1000)) {
+              health.failCount += 1;
+              if (health.failCount >= MAX_WS_FAILURES) {
+                health.disabled = true;
+                health.nextAllowedAt = Infinity;
+              } else {
+                const delay = BACKOFF_SCHEDULE_MS[Math.min(health.failCount - 1, BACKOFF_SCHEDULE_MS.length - 1)];
+                health.nextAllowedAt = Date.now() + delay;
+              }
+            }
+          });
 
           ws.send = function (data) {
-            if (pendingCloseArgs) return;
+            if (pendingCloseArgs || intentionalClose) return;
             if (ws.readyState === NativeWebSocket.OPEN) {
               return nativeSend(data);
             }
           };
 
           ws.close = function (code = 1000, reason = 'Normal Closure') {
+            intentionalClose = true;
             if (ws.readyState === NativeWebSocket.CLOSING || ws.readyState === NativeWebSocket.CLOSED) {
               return;
             }
@@ -307,6 +468,12 @@
 
     .tabular-nums {
       font-variant-numeric: tabular-nums;
+    }
+
+    #screener-table-scroll,
+    #watchlist-items-container {
+      overflow-y: auto !important;
+      overscroll-behavior: contain;
     }
 
     @keyframes pulseDot {
@@ -849,7 +1016,7 @@
                   <button type="button" onclick="selectScreenerSource('CRYPTO')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
                     <div>
                       <span>CRYPTO</span>
-                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">OKX Spot</span>
+                      <span class="ml-1 text-[9px] font-mono text-ziks-muted">OKX SWAP/Spot</span>
                     </div>
                     <span id="scr-check-CRYPTO" class="text-[#089981] font-bold">✓</span>
                   </button>
@@ -960,7 +1127,7 @@
           </div>
 
           <!-- Sıkı Screener Tablosu: SYMBOL (ADR_V) | F1 (C) | F2 (V) | F3 (E) -->
-          <div id="screener-table-scroll" class="flex-1 min-h-0 overflow-auto">
+          <div id="screener-table-scroll" class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
             <table class="w-full text-left border-collapse">
               <thead class="sticky top-0 z-10 bg-ziks-bg border-b border-[#252d40] text-[9px] font-semibold uppercase tracking-wider text-ziks-muted select-none">
                 <tr>
@@ -1002,7 +1169,7 @@
           <div class="h-[32px] px-3 bg-ziks-bg border-b border-ziks-border flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0">
               <span id="filters-drawer-title" class="font-mono text-[11px] font-bold uppercase tracking-wider text-white truncate">CRYPTO SETTINGS</span>
-              <span id="drawer-active-count-badge" class="px-1.5 py-0.2 rounded-[2px] bg-[#2962ff]/20 border border-[#2962ff]/40 font-mono text-[9px] font-bold text-[#699bff]">1 AKTİF</span>
+              <span id="drawer-active-count-badge" class="px-1.5 py-0.2 rounded-[2px] bg-[#2962ff]/20 border border-[#2962ff]/40 font-mono text-[9px] font-bold text-[#699bff]">0 AKTİF</span>
               <span class="text-[10px] text-ziks-muted hidden xl:inline truncate">Aktif V Zaman Dilimi ADR_V (21) &amp; Piyasa Bazlı Kaydırıcılar</span>
             </div>
 
@@ -1076,19 +1243,19 @@
               <div class="p-2.5 rounded-[3px] bg-ziks-bg border border-ziks-border flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-1">
                   <span class="font-mono text-[10px] font-bold uppercase tracking-wider text-ziks-muted">2. VOLUME (7D AVG)</span>
-                  <span id="badge-vol-state" class="px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff]/20 text-[#699bff]">$5M</span>
+                  <span id="badge-vol-state" class="px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff]/20 text-[#699bff]">OFF</span>
                 </div>
 
                 <div class="flex items-center justify-between font-mono text-[11px] font-bold text-white tabular-nums">
                   <span>Min Ort. Hacim:</span>
-                  <span id="lbl-vol-step" class="text-[#34d399]">$5M</span>
+                  <span id="lbl-vol-step" class="text-[#34d399]">OFF</span>
                 </div>
 
                 <div class="relative h-5 flex items-center">
                   <div class="w-full h-1 bg-ziks-border rounded-full relative">
-                    <div id="track-vol-fill" class="absolute h-full bg-[#089981] rounded-full" style="left: 0%; width: 60%;"></div>
+                    <div id="track-vol-fill" class="absolute h-full bg-[#089981] rounded-full" style="left: 0%; width: 0%;"></div>
                   </div>
-                  <input id="slider-vol-step" type="range" min="0" max="5" step="1" value="3" oninput="onVolumeSliderChange(this.value)" class="ziks-slider absolute inset-0 w-full" />
+                  <input id="slider-vol-step" type="range" min="0" max="5" step="1" value="0" oninput="onVolumeSliderChange(this.value)" class="ziks-slider absolute inset-0 w-full" />
                 </div>
 
                 <div class="flex items-center justify-between text-[8px] font-mono text-ziks-muted">
@@ -1158,19 +1325,19 @@
               <div class="p-2.5 rounded-[3px] bg-ziks-bg border border-ziks-border flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-1">
                   <span class="font-mono text-[10px] font-bold uppercase tracking-wider text-ziks-muted">5. ADR_V 21 (% AT LEAST)</span>
-                  <button type="button" id="toggle-filter-adr" onclick="toggleSingleFilterFlag('adrEnabled')" class="px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer">ON</button>
+                  <button type="button" id="toggle-filter-adr" onclick="toggleSingleFilterFlag('adrEnabled')" class="px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer">OFF</button>
                 </div>
 
                 <div class="flex items-center justify-between font-mono text-[11px] font-bold text-white tabular-nums">
                   <span>Min ADR_V (21):</span>
-                  <span id="lbl-adr-min" class="text-amber-300">≥ 1.0%</span>
+                  <span id="lbl-adr-min" class="text-amber-300">≥ 0.1%</span>
                 </div>
 
                 <div class="relative h-5 flex items-center">
                   <div class="w-full h-1 bg-ziks-border rounded-full relative">
-                    <div id="track-adr-fill" class="absolute h-full bg-amber-400 rounded-full" style="left: 0%; width: 9%;"></div>
+                    <div id="track-adr-fill" class="absolute h-full bg-amber-400 rounded-full" style="left: 0%; width: 0%;"></div>
                   </div>
-                  <input id="slider-adr-min" type="range" min="0.1" max="10.0" step="0.1" value="1.0" oninput="onAdrSliderChange(this.value)" class="ziks-slider absolute inset-0 w-full" />
+                  <input id="slider-adr-min" type="range" min="0.1" max="10.0" step="0.1" value="0.1" oninput="onAdrSliderChange(this.value)" class="ziks-slider absolute inset-0 w-full" />
                 </div>
 
                 <div class="flex items-center justify-between text-[9px] font-mono text-ziks-muted">
@@ -1201,7 +1368,7 @@
         <span id="status-ticks" class="text-ziks-muted tabular-nums">Ticks: 0</span>
 
         <span class="text-ziks-borderLight">|</span>
-        <span id="status-model-summary" class="text-ziks-text truncate">MODEL M (15m · 90m · 15h) · CRYPTO · ADR_V ≥ 1.0% · LONG</span>
+        <span id="status-model-summary" class="text-ziks-text truncate">MODEL M (15m · 90m · 15h) · CRYPTO · ADR_V OFF · LONG</span>
       </div>
 
       <!-- Sağ: FILTERS ▲ Butonu -->
@@ -1430,14 +1597,12 @@
       return `NASDAQ:${clean}`;
     }
 
-    /**
-     * Kullanıcı girişini normalize eder (ör. 'BTC' veya 'BTCUSDT' -> 'BTC-USDT').
-     */
     function normalizeTerminalSymbol(rawSym) {
       if (!rawSym) return 'BTC-USDT';
       let clean = String(rawSym).trim().toUpperCase();
       if (clean.includes(':')) clean = clean.split(':')[1];
       clean = clean.replace(/\.P$/, '');
+      clean = clean.replace(/-SWAP$/, '');
 
       if (FOREX_ONLY_SET.has(clean) || US_STOCK_SET.has(clean)) {
         return clean;
@@ -1451,10 +1616,6 @@
       return clean;
     }
 
-    /**
-     * Grafik motoruna giden sembolü doğru borsa önekiyle (OKX:BTCUSDT, OANDA:EURUSD, NASDAQ:NVDA) biçimlendirir.
-     * Kripto paritelerin (BTC, BTC-USDT, ETH vb.) yanlışlıkla /forex/ws soketine yönlenmesini önler.
-     */
     function formatDmSymbol(symbol) {
       if (!symbol) return 'OKX:BTCUSDT';
       const upper = String(symbol).trim().toUpperCase();
@@ -1530,6 +1691,8 @@
       { label: '$100M+', minM: 100.0 }
     ];
 
+    // Varsayılan filtreler 150 paritenin tamamının eksiksiz görünmesi için açık/esnek başlar;
+    // kullanıcı FILTERS çekmecesinden istediği eşiği anında uygulayabilir.
     const DEFAULT_MARKET_PROFILES = {
       CRYPTO: {
         title: 'CRYPTO SETTINGS',
@@ -1537,14 +1700,14 @@
         priceEnabled: false,
         priceMinIdx: 0,
         priceMaxIdx: 100,
-        volStepIdx: 3, // $5M
+        volStepIdx: 0,
         changeEnabled: false,
         chgMin: -25,
         chgMax: 25,
         emaDir: 'ABOVE',
         emaConditions: [],
-        adrEnabled: true,
-        adrMinPct: 1.0
+        adrEnabled: false,
+        adrMinPct: 0.1
       },
       TOKEN: {
         title: 'TOKENİZE SETTINGS',
@@ -1552,14 +1715,14 @@
         priceEnabled: false,
         priceMinIdx: 0,
         priceMaxIdx: 100,
-        volStepIdx: 1, // $500K
+        volStepIdx: 0,
         changeEnabled: false,
         chgMin: -25,
         chgMax: 25,
         emaDir: 'ABOVE',
         emaConditions: [],
-        adrEnabled: true,
-        adrMinPct: 0.8
+        adrEnabled: false,
+        adrMinPct: 0.1
       },
       CFD: {
         title: 'FOREX SETTINGS',
@@ -1573,8 +1736,8 @@
         chgMax: 25,
         emaDir: 'ABOVE',
         emaConditions: [],
-        adrEnabled: true,
-        adrMinPct: 0.2
+        adrEnabled: false,
+        adrMinPct: 0.1
       },
       STOCKS: {
         title: 'STOCKS SETTINGS',
@@ -1588,8 +1751,8 @@
         chgMax: 25,
         emaDir: 'ABOVE',
         emaConditions: [],
-        adrEnabled: true,
-        adrMinPct: 1.5
+        adrEnabled: false,
+        adrMinPct: 0.1
       }
     };
 
@@ -1834,7 +1997,7 @@
     let dmFixedWindow = null;
 
     function getUserStorageKey(uid) {
-      return `chawies_ziks_terminal_${uid}_v4`;
+      return `chawies_ziks_terminal_${uid}_v5`;
     }
 
     function getDefaultUserData() {
@@ -2120,6 +2283,7 @@
 
       if (state.chartLayout !== 'single' && (state.horizonSync || !state.syncTimeframe)) {
         syncChartPanesStateFromHorizon(false);
+        updateAllPaneHeadersDOM();
         syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
       } else {
         const nextTf = hObj[state.activeEvcRole.toLowerCase()];
@@ -2142,11 +2306,15 @@
       const hObj = state.horizons[state.activeHorizon];
       const nextTf = hObj[role.toLowerCase()];
 
-      if ((state.chartLayout === 'cve-3' || state.chartLayout === 'grid-2x2') && state.horizonSync) {
+      if (state.chartLayout === 'cve-3' || state.chartLayout === 'grid-2x2') {
         const roleToIdx = { C: 0, V: 1, E: 2 };
-        if (roleToIdx[role] !== undefined) {
-          state.activePaneIndex = roleToIdx[role];
+        const targetIdx = roleToIdx[role];
+        if (targetIdx !== undefined && state.chartPanes[targetIdx]) {
+          state.activePaneIndex = targetIdx;
+          state.chartPanes[targetIdx].tf = nextTf;
+          state.chartPanes[targetIdx].role = role;
           updateAllPaneHeadersDOM();
+          syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
         }
       } else {
         applyTimeframeToCharts(nextTf, role);
@@ -2162,11 +2330,19 @@
           p.tf = tfStr;
           p.role = role;
         });
+      } else if ((state.chartLayout === 'cve-3' || state.chartLayout === 'grid-2x2') && role && ['C', 'V', 'E'].includes(role)) {
+        const roleToIdx = { C: 0, V: 1, E: 2 };
+        const targetIdx = roleToIdx[role];
+        if (state.chartPanes[targetIdx]) {
+          state.chartPanes[targetIdx].tf = tfStr;
+          state.chartPanes[targetIdx].role = role;
+        }
       } else {
         const pane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
         pane.tf = tfStr;
         pane.role = role;
       }
+      updateAllPaneHeadersDOM();
       syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
     }
 
@@ -2298,9 +2474,9 @@
 
     // =========================================================================
     // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER (ZERO REMOUNT, SETSYMBOL,
-    //    160MS DEBOUNCE & TWO-WAY ONINTERVALCHANGED TIMEFRAME SYNC)
+    //    150MS DEBOUNCE & TWO-WAY ONINTERVALCHANGED TIMEFRAME SYNC)
     // =========================================================================
-    const SYMBOL_SWITCH_DEBOUNCE_MS = 160;
+    const SYMBOL_SWITCH_DEBOUNCE_MS = 150;
     let chartSyncDebounceTimer = null;
     let pendingChartSyncFlags = { symbolChanged: false, tfChanged: false };
     let chartBootGeneration = 0;
@@ -2358,7 +2534,7 @@
 
       pane.tf = displayTf;
 
-      if (state.horizonSync && pane.role && ['E', 'V', 'C'].includes(pane.role)) {
+      if ((state.horizonSync || state.chartLayout === 'cve-3') && pane.role && ['E', 'V', 'C'].includes(pane.role)) {
         const hObj = state.horizons[state.activeHorizon];
         if (hObj) {
           hObj[pane.role.toLowerCase()] = displayTf;
@@ -2388,14 +2564,11 @@
       const pane = state.chartPanes[paneIdx];
       if (!pane) return;
 
-      const targetDmSym = formatDmSymbol(pane.symbol);
-      const targetInterval = formatDmInterval(pane.tf);
-
       try {
         const win = frame.contentWindow;
         if (!win) return;
 
-        // Same-origin chart iframe içerisindeki WebSocket kurucusunu da koruma altına al
+        // Same-origin chart iframe içerisindeki WebSocket kurucusunu Exponential Backoff + 3-hata korumasına al
         if (typeof window.installSafeWebSocketGuard === 'function') {
           window.installSafeWebSocketGuard(win);
         }
@@ -2408,13 +2581,18 @@
 
           const bindReadyChart = () => {
             try {
+              const latestPane = state.chartPanes[paneIdx] || pane;
+              const targetDmSym = formatDmSymbol(latestPane.symbol);
+              const targetInterval = formatDmInterval(latestPane.tf);
               const chart = widget.activeChart();
               if (!chart) return;
               reg.chart = chart;
 
-              reg.suppressIntervalEventUntil = Date.now() + 700;
+              // Çoklu düzende paylaşılan localStorage'ın 0. veya 1. pencere periyodunu ezmesini önle
+              reg.suppressIntervalEventUntil = Date.now() + 1800;
 
-              if (typeof chart.setResolution === 'function') {
+              const enforceTargetResolution = () => {
+                if (typeof chart.setResolution !== 'function') return;
                 const curRes = typeof chart.resolution === 'function' ? String(chart.resolution()) : '';
                 if (curRes !== targetInterval) {
                   chart.setResolution(targetInterval, () => {
@@ -2423,8 +2601,12 @@
                   });
                 } else {
                   reg.appliedInterval = targetInterval;
+                  updatePaneHeaderDOM(paneIdx);
                 }
-              }
+              };
+
+              enforceTargetResolution();
+              setTimeout(enforceTargetResolution, 450);
 
               if (typeof chart.setSymbol === 'function') {
                 const curSym = typeof chart.symbol === 'function' ? String(chart.symbol()).toUpperCase() : '';
@@ -2474,7 +2656,7 @@
         }
       } catch {}
 
-      if (attempt < 20) {
+      if (attempt < 24) {
         setTimeout(() => attachChartWidgetInstance(paneIdx, frame, attempt + 1), 150);
       }
     }
@@ -2488,6 +2670,7 @@
       const interval = formatDmInterval(pane.tf);
       const reg = chartInstanceRegistry[paneIdx];
 
+      // Mevcut açık iframe kesinlikle silinmez / yeniden yüklenmez; sadece ilk kez boot ediliyorsa src atanır
       if (frame.dataset.booted !== '1') {
         const url = buildDmChartUrl(pane.symbol, pane.tf);
         primeLocalStorageForPane(dmSym, interval);
@@ -2505,7 +2688,7 @@
       if (!needSymUpdate && !needTfUpdate) return;
 
       if (needTfUpdate) {
-        reg.suppressIntervalEventUntil = Date.now() + 700;
+        reg.suppressIntervalEventUntil = Date.now() + 1200;
       }
 
       let updatedDirectly = false;
@@ -2525,6 +2708,7 @@
           if (needTfUpdate && typeof chart.setResolution === 'function') {
             chart.setResolution(interval, () => {
               reg.appliedInterval = interval;
+              updatePaneHeaderDOM(paneIdx);
             });
             reg.appliedInterval = interval;
             updatedDirectly = true;
@@ -2548,6 +2732,8 @@
           if (needTfUpdate) reg.appliedInterval = interval;
         }
       } catch {}
+
+      updatePaneHeaderDOM(paneIdx);
     }
 
     function scheduleChartInstancesUpdate({ symbolChanged = false, tfChanged = false, immediate = false } = {}) {
@@ -2658,16 +2844,18 @@
 
       const badgeWrap = document.getElementById(`pane-tf-badge-${idx}`);
       if (badgeWrap) {
-        const showRole = pane.role && (state.horizonSync || state.chartLayout === 'cve-3');
+        const defaultRoleByIdx = ['C', 'V', 'E', null];
+        const effectiveRole = pane.role || (state.chartLayout === 'cve-3' ? defaultRoleByIdx[idx] : null);
+        const showRole = effectiveRole && (state.horizonSync || state.chartLayout === 'cve-3');
         if (showRole) {
           const colorCls =
-            pane.role === 'C'
+            effectiveRole === 'C'
               ? 'bg-[#089981]/20 text-[#34d399] border-[#089981]/40'
-              : pane.role === 'V'
+              : effectiveRole === 'V'
               ? 'bg-[#2962ff]/20 text-[#699bff] border-[#2962ff]/40'
               : 'bg-amber-500/20 text-amber-300 border-amber-500/40';
           badgeWrap.className = `px-1.5 py-0.2 rounded-[2px] border font-mono text-[9px] font-bold ${colorCls}`;
-          badgeWrap.textContent = `${pane.role} · ${pane.tf}`;
+          badgeWrap.textContent = `${effectiveRole} · ${pane.tf}`;
         } else {
           badgeWrap.className = 'px-1.5 py-0.2 rounded-[2px] bg-ziks-bg border border-ziks-borderLight font-mono text-[9px] font-bold text-white';
           badgeWrap.textContent = pane.tf;
@@ -2785,7 +2973,7 @@
           const triggerNext = () => {
             if (nextTriggered) return;
             nextTriggered = true;
-            setTimeout(() => bootSequentially(listPos + 1), 90);
+            setTimeout(() => bootSequentially(listPos + 1), 120);
           };
 
           frame.dataset.booted = '1';
@@ -2795,7 +2983,7 @@
             triggerNext();
           };
 
-          setTimeout(triggerNext, 650);
+          setTimeout(triggerNext, 700);
           frame.src = url;
         };
 
@@ -2842,6 +3030,7 @@
 
       syncChartPanesStateFromHorizon(false);
       syncLayoutSetupUI();
+      updateAllPaneHeadersDOM();
       syncMultiChartPanes({ symbolChanged: true, tfChanged: true, immediate: true });
       updateTopHeaderSymbolInfo();
       syncHorizonHeaderUI();
@@ -2854,6 +3043,7 @@
         if (enabled) {
           const activeSym = (state.chartPanes[state.activePaneIndex] || state.chartPanes[0]).symbol || state.selectedSymbol;
           state.chartPanes.forEach(p => { p.symbol = activeSym; });
+          updateAllPaneHeadersDOM();
           syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: true });
         }
       } else if (type === 'timeframe') {
@@ -2862,6 +3052,7 @@
           state.horizonSync = false;
           const activeTf = (state.chartPanes[state.activePaneIndex] || state.chartPanes[0]).tf;
           state.chartPanes.forEach(p => { p.tf = activeTf; });
+          updateAllPaneHeadersDOM();
           syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
         }
       } else if (type === 'horizon') {
@@ -2874,6 +3065,7 @@
           }
           const hObj = state.horizons[state.activeHorizon];
           syncChartPanesStateFromHorizon(false);
+          updateAllPaneHeadersDOM();
           syncMultiChartPanes({ symbolChanged: true, tfChanged: true, immediate: true });
           showToast(`Horizon Sync aktif: 1:C (${hObj.c}) · 2:V (${hObj.v}) · 3:E (${hObj.e})`, 'success');
         } else {
@@ -2963,7 +3155,7 @@
         const allItems = getAllSearchableInstruments();
         const matches = allItems.filter(it =>
           !q || it.symbol.toLowerCase().includes(q) || it.name.toLowerCase().includes(q) || it.market.toLowerCase().includes(q)
-        ).slice(0, 40);
+        ).slice(0, 60);
 
         if (!matches.length) {
           dropdown.innerHTML = `<div class="p-3 text-xs text-ziks-muted">Sonuç bulunamadı.</div>`;
@@ -3025,7 +3217,7 @@
     }
 
     // =========================================================================
-    // 8. FORMATTERS, EXPONENTIAL BACKOFF RETRY & PACED REQUEST QUEUE (5-7 REQ/S)
+    // 8. FORMATTERS, EXPONENTIAL BACKOFF RETRY & PACED REQUEST QUEUE
     // =========================================================================
     function formatPrice(val) {
       const p = Number(val);
@@ -3048,7 +3240,7 @@
       return new Promise(resolve => setTimeout(resolve, ms));
     }
 
-    async function fetchWithTimeout(url, timeoutMs = 4500) {
+    async function fetchWithTimeout(url, timeoutMs = 5000) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
@@ -3060,12 +3252,12 @@
 
     /**
      * OKX Rate-Limit Korumalı Kuyruk (Request Queue):
-     * - Saniyede en fazla ~6 istek gidecek şekilde (5'li gruplar halinde ve aralarında ~800ms gecikme) sıralı yürütür.
-     * - Priority 0 (Viewport & Watchlist pariteleri) her zaman Priority 1 (arka plan pariteleri) önünde işlenir.
+     * - Aynı anda en fazla 2 istek (batchSize: 2) ve 300ms gecikme ile çalışır.
+     * - Priority 0 (Görünür ilk 20 + Watchlist) her zaman Priority 1 (arka plan) önünde işlenir.
      * - 429 hatası tespit edildiğinde kuyruk global cooldown ile duraklatılır, hiçbir parite silinmez.
      */
     class OkxRateLimitedQueue {
-      constructor({ batchSize = 5, batchIntervalMs = 800 } = {}) {
+      constructor({ batchSize = 2, batchIntervalMs = 300 } = {}) {
         this.batchSize = batchSize;
         this.batchIntervalMs = batchIntervalMs;
         this.highPriority = [];
@@ -3157,10 +3349,9 @@
               })
             );
 
-            // Saniyede max 5-8 istek sınırını korumak için dalgalar arası bekleme
             if (this.pendingCount > 0) {
               const elapsed = Date.now() - waveStart;
-              const waitMs = Math.max(250, this.batchIntervalMs - elapsed);
+              const waitMs = Math.max(this.batchIntervalMs, this.batchIntervalMs - elapsed);
               await sleep(waitMs);
             }
           }
@@ -3171,13 +3362,8 @@
       }
     }
 
-    const okxCandleQueue = new OkxRateLimitedQueue({ batchSize: 5, batchIntervalMs: 800 });
+    const okxCandleQueue = new OkxRateLimitedQueue({ batchSize: 2, batchIntervalMs: 300 });
 
-    /**
-     * 429 (Too Many Requests) ve OKX 50011 rate-limit yanıtları için
-     * Exponential Backoff (1s -> 2s -> 4s -> 8s) ile güvenli yeniden deneme sarmalayıcısı.
-     * Hata durumunda uygulamayı çökertmez ve pariteyi listeden silmez.
-     */
     async function fetchOkxWithRetry(url, { maxRetries = 4, baseDelayMs = 1000, timeoutMs = 4500 } = {}) {
       let attempt = 0;
       while (attempt <= maxRetries) {
@@ -3208,7 +3394,6 @@
           }
 
           const json = await res.json();
-          // OKX API uygulama katmanı rate-limit kodu ('50011': Too Many Requests)
           if (json && String(json.code) === '50011') {
             const waitMs = baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 150);
             okxCandleQueue.pauseFor(waitMs);
@@ -3229,7 +3414,7 @@
       return null;
     }
 
-    async function runParallelBatches(items, workerFn, batchSize = 8, onBatchComplete = null) {
+    async function runParallelBatches(items, workerFn, batchSize = 6, onBatchComplete = null) {
       const results = [];
       for (let i = 0; i < items.length; i += batchSize) {
         const chunk = items.slice(i, i + batchSize);
@@ -3466,8 +3651,11 @@
     }
 
     // =========================================================================
-    // 10. OKX SINGLETON WEBSOCKET v5 ENGINE + 15-SECOND BULK TICKER REFRESH
+    // 10. OKX SINGLETON WEBSOCKET v5 ENGINE (EXPONENTIAL BACKOFF 2s/5s/10s, MAX 3)
     // =========================================================================
+    const WS_BACKOFF_STEPS = [2000, 5000, 10000];
+    const WS_MAX_ATTEMPTS = 3;
+
     const wsEngine = {
       enabled: true,
       pubWs: null,
@@ -3476,8 +3664,8 @@
       bizPingTimer: null,
       pubReconnectTimer: null,
       bizReconnectTimer: null,
-      pubBackoff: 1000,
-      bizBackoff: 1000,
+      pubFailCount: 0,
+      bizFailCount: 0,
       subscribedTickers: new Set(),
       subscribedCandles: new Set(),
       dirtySymbols: new Set(),
@@ -3499,10 +3687,11 @@
       const now = Date.now();
 
       for (const d of tickerList) {
-        const instId = d.instId;
+        const rawInstId = String(d.instId || '');
+        const instId = rawInstId.endsWith('-SWAP') ? rawInstId.replace(/-SWAP$/, '') : rawInstId;
         const lastPx = parseFloat(d.last);
         const open24 = parseFloat(d.open24h);
-        const vol24 = parseFloat(d.volCcy24h);
+        const vol24 = parseFloat(d.volCcy24h || d.vol24h);
         if (!instId || isNaN(lastPx) || lastPx <= 0) continue;
 
         wsEngine.lastPrices.set(instId, lastPx);
@@ -3530,7 +3719,8 @@
       if (silentRefreshTimer) clearInterval(silentRefreshTimer);
       silentRefreshTimer = setInterval(async () => {
         if (!currentUser) return;
-        const json = await fetchOkxWithRetry('https://www.okx.com/api/v5/market/tickers?instType=SPOT', { maxRetries: 2, timeoutMs: 4000 });
+        const json = await fetchOkxWithRetry('/api/okx/tickers?instType=SWAP', { maxRetries: 1, timeoutMs: 4000 })
+          || await fetchOkxWithRetry('https://www.okx.com/api/v5/market/tickers?instType=SWAP', { maxRetries: 2, timeoutMs: 4000 });
         if (json && json.data) {
           applyBulkTickerPayload(json.data);
         }
@@ -3744,7 +3934,10 @@
 
     function connectOkxPublicWs() {
       if (!wsEngine.enabled || !currentUser) return;
-      // Singleton kontrolü: zaten OPEN veya CONNECTING aşamasındaysa yeni soket açma, mevcut üzerinden subscribe et
+      if (wsEngine.pubFailCount >= WS_MAX_ATTEMPTS) {
+        updateWsStatusUI('PAUSED', 'WS PASİF (HTTP)');
+        return;
+      }
       if (wsEngine.pubWs && (wsEngine.pubWs.readyState === WebSocket.OPEN || wsEngine.pubWs.readyState === WebSocket.CONNECTING)) {
         if (wsEngine.pubWs.readyState === WebSocket.OPEN) {
           syncOkxTickerSubscriptions();
@@ -3757,7 +3950,7 @@
       wsEngine.pubWs = ws;
 
       ws.onopen = () => {
-        wsEngine.pubBackoff = 1000;
+        wsEngine.pubFailCount = 0;
         wsEngine.subscribedTickers.clear();
         syncOkxTickerSubscriptions();
         clearInterval(wsEngine.pubPingTimer);
@@ -3772,27 +3965,33 @@
         } catch {}
       };
 
-      ws.onerror = () => updateWsStatusUI('ERROR', 'WS HATA');
+      ws.onerror = () => {};
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
         clearInterval(wsEngine.pubPingTimer);
         wsEngine.subscribedTickers.clear();
-        if (!wsEngine.enabled || !currentUser) {
+        wsEngine.pubWs = null;
+        if (!wsEngine.enabled || !currentUser || (evt && evt.code === 1000)) {
           updateWsStatusUI('PAUSED', 'WS KAPALI');
           return;
         }
-        updateWsStatusUI('CONNECTING', 'WS YENİDEN...');
+        wsEngine.pubFailCount += 1;
+        if (wsEngine.pubFailCount >= WS_MAX_ATTEMPTS) {
+          updateWsStatusUI('PAUSED', 'WS PASİF (HTTP)');
+          return;
+        }
+        const waitMs = WS_BACKOFF_STEPS[Math.min(wsEngine.pubFailCount - 1, WS_BACKOFF_STEPS.length - 1)];
+        updateWsStatusUI('CONNECTING', `WS YENİDEN (${waitMs / 1000}s)...`);
         clearTimeout(wsEngine.pubReconnectTimer);
         wsEngine.pubReconnectTimer = setTimeout(() => {
-          wsEngine.pubBackoff = Math.min(15000, wsEngine.pubBackoff * 2);
           connectOkxPublicWs();
-        }, wsEngine.pubBackoff);
+        }, waitMs);
       };
     }
 
     function connectOkxBusinessWs() {
       if (!wsEngine.enabled || !currentUser) return;
-      // Singleton kontrolü
+      if (wsEngine.bizFailCount >= WS_MAX_ATTEMPTS) return;
       if (wsEngine.bizWs && (wsEngine.bizWs.readyState === WebSocket.OPEN || wsEngine.bizWs.readyState === WebSocket.CONNECTING)) {
         if (wsEngine.bizWs.readyState === WebSocket.OPEN) {
           syncOkxSelectedCandleSubscriptions();
@@ -3804,7 +4003,7 @@
       wsEngine.bizWs = ws;
 
       ws.onopen = () => {
-        wsEngine.bizBackoff = 1000;
+        wsEngine.bizFailCount = 0;
         wsEngine.subscribedCandles.clear();
         syncOkxSelectedCandleSubscriptions();
         clearInterval(wsEngine.bizPingTimer);
@@ -3819,15 +4018,18 @@
         } catch {}
       };
 
-      ws.onclose = () => {
+      ws.onclose = (evt) => {
         clearInterval(wsEngine.bizPingTimer);
         wsEngine.subscribedCandles.clear();
-        if (!wsEngine.enabled || !currentUser) return;
+        wsEngine.bizWs = null;
+        if (!wsEngine.enabled || !currentUser || (evt && evt.code === 1000)) return;
+        wsEngine.bizFailCount += 1;
+        if (wsEngine.bizFailCount >= WS_MAX_ATTEMPTS) return;
+        const waitMs = WS_BACKOFF_STEPS[Math.min(wsEngine.bizFailCount - 1, WS_BACKOFF_STEPS.length - 1)];
         clearTimeout(wsEngine.bizReconnectTimer);
         wsEngine.bizReconnectTimer = setTimeout(() => {
-          wsEngine.bizBackoff = Math.min(15000, wsEngine.bizBackoff * 2);
           connectOkxBusinessWs();
-        }, wsEngine.bizBackoff);
+        }, waitMs);
       };
     }
 
@@ -3851,6 +4053,8 @@
     function toggleWebSocket() {
       wsEngine.enabled = !wsEngine.enabled;
       if (wsEngine.enabled) {
+        wsEngine.pubFailCount = 0;
+        wsEngine.bizFailCount = 0;
         showToast('Canlı OKX WebSocket akışı başlatılıyor...', 'info');
         connectOkxPublicWs();
         connectOkxBusinessWs();
@@ -3919,7 +4123,7 @@
     }
 
     // =========================================================================
-    // 11. DATA FETCHERS (BULK TICKERS + VIEWPORT-FIRST RATE-LIMITED QUEUE)
+    // 11. DATA FETCHERS (BULK SWAP/SPOT TICKERS + SERVER CACHE & PACED QUEUE)
     // =========================================================================
     let activeUniverseScanId = 0;
 
@@ -4009,694 +4213,550 @@
       return null;
     }
 
-    /**
-     * Tek bir toplu /api/v5/market/tickers isteğinden gelen verilerle 150 paritenin tamamı için
-     * anında ön-değerlendirilmiş (preliminary) varlık nesneleri üretir; böylece kullanıcı
-     * mum kuyruğu arka planda çalışırken dahi tüm 150 pariteyi anında görür.
-     */
     function buildPreliminaryTickerAsset(pair) {
       const now = Date.now();
       const last = pair.last || 1;
       const open24 = pair.open24h || last;
       const high24 = Math.max(pair.high24h || last, last, open24);
       const low24 = Math.min(pair.low24h || last, last, open24);
-      const tok = isTokenizedBase(pair.base);
+      const dayRangePct = last > 0 ? ((high24 - low24) / last) * 100 : 1.0;
+      const estAdrV = Math.max(0.25, dayRangePct * 0.45);
+      const net24Pct = open24 > 0 ? ((last - open24) / open24) * 100 : 0;
+      const vol24 = pair.vol24h || wsEngine.vol24hMap.get(pair.symbol) || 0;
+      const avg7dVolM = vol24 > 0 ? (vol24 / 1e6) : 0;
 
-      // 24 saatlik toplu ticker verisinden sentetik başlangıç barları oluştur (mumlar gelince üzerine yazılır)
-      const synthBarPrev = { ts: now - 86400000, o: open24, h: high24, l: low24, c: open24, v: 0, quoteVol: pair.vol24Usd };
-      const synthBarCurr = { ts: now, o: open24, h: high24, l: low24, c: last, v: 0, quoteVol: pair.vol24Usd };
+      const synthBars = [];
+      for (let i = 24; i >= 0; i--) {
+        const frac = (24 - i) / 24;
+        const c = open24 + (last - open24) * frac;
+        const halfSpread = c * (estAdrV / 200);
+        synthBars.push({
+          ts: now - i * 900000,
+          o: c,
+          h: c + halfSpread,
+          l: Math.max(0.0000001, c - halfSpread),
+          c,
+          v: 0,
+          quoteVol: vol24 / 24
+        });
+      }
 
       return {
         symbol: pair.symbol,
         base: pair.base,
-        category: tok ? 'OKX XSTOCK' : 'OKX SPOT',
-        tvSymbol: tok ? tokenizedTvSymbol(pair.base) : `OKX:${pair.symbol.replace('-', '')}`,
-        isOtc: false,
-        isPreliminary: true,
-        tickerOpen24h: open24,
-        tickerHigh24h: high24,
-        tickerLow24h: low24,
-        _rev: 1,
-        rawEBars: [synthBarPrev, synthBarCurr],
-        eBars: [synthBarPrev, synthBarCurr],
-        rawVBars: [synthBarPrev, synthBarCurr],
-        vBars: [synthBarPrev, synthBarCurr],
-        cBars: [synthBarPrev, synthBarCurr]
+        displaySymbol: pair.displaySymbol,
+        market: pair.market,
+        rawEBars: synthBars,
+        rawVBars: synthBars,
+        eBars: synthBars,
+        vBars: synthBars,
+        cBars: synthBars,
+        ema10_1H: last,
+        ema20_1H: last,
+        ema10_1D: last,
+        ema20_1D: last,
+        ema10_1W: last,
+        ema20_1W: last,
+        avg7dVolM,
+        _preliminary: true,
+        _preliminaryAdrVPct: estAdrV,
+        _preliminaryNet24Pct: net24Pct,
+        _rev: 1
       };
     }
 
-    async function fetchAllOkxUniverse(target = 'CRYPTO', forceRefresh = false) {
+    async function fetchAllOkxUniverse(universeType, forceRefresh = false) {
       const scanId = ++activeUniverseScanId;
       okxCandleQueue.clear();
-      const queueGen = okxCandleQueue.generation;
+      setProgress(15);
+
+      // 1. Önce merkezi backend önbelleğinden (/api/okx/tickers?instType=ALL) SWAP + SPOT toplu ticker al;
+      // backend erişilemezse doğrudan OKX /api/v5/market/tickers?instType=SWAP ve SPOT endpoint'lerini kullan.
+      let rawTickerList = [];
+      const serverTickers = await fetchOkxWithRetry('/api/okx/tickers?instType=ALL', { maxRetries: 1, timeoutMs: 3500 });
+      if (serverTickers && (Array.isArray(serverTickers.swap) || Array.isArray(serverTickers.spot))) {
+        rawTickerList = [...(serverTickers.swap || []), ...(serverTickers.spot || [])];
+      } else {
+        const [swapDirect, spotDirect] = await Promise.all([
+          fetchOkxWithRetry('https://www.okx.com/api/v5/market/tickers?instType=SWAP', { maxRetries: 3, timeoutMs: 5000 }),
+          fetchOkxWithRetry('https://www.okx.com/api/v5/market/tickers?instType=SPOT', { maxRetries: 3, timeoutMs: 5000 })
+        ]);
+        rawTickerList = [...(swapDirect?.data || []), ...(spotDirect?.data || [])];
+      }
+
+      if (scanId !== activeUniverseScanId) return;
+
+      // SWAP ve SPOT paritelerini birleştirip USDT bazında tekilleştir (SWAP öncelikli)
+      const dedupMap = new Map();
+      for (const t of rawTickerList) {
+        const rawId = String(t.instId || '');
+        if (!rawId.includes('-USDT')) continue;
+        const normId = rawId.replace(/-SWAP$/, '');
+        if (!normId.endsWith('-USDT')) continue;
+        if (normId.startsWith('USDC-') || normId.startsWith('USDT-') || normId.startsWith('DAI-') || normId.startsWith('FDUSD-') || normId.startsWith('PYUSD-') || normId.startsWith('TUSD-') || normId.startsWith('EURT-')) continue;
+
+        const base = normId.replace('-USDT', '');
+        const last = parseFloat(t.last);
+        const open24h = parseFloat(t.open24h);
+        const high24h = parseFloat(t.high24h);
+        const low24h = parseFloat(t.low24h);
+        const vol24h = parseFloat(t.volCcy24h || t.vol24h || '0');
+        if (!last || last <= 0) continue;
+
+        const existing = dedupMap.get(normId);
+        if (!existing || rawId.endsWith('-SWAP')) {
+          dedupMap.set(normId, {
+            symbol: normId,
+            okxInstId: rawId,
+            base,
+            displaySymbol: base,
+            market: isTokenizedBase(base) ? 'TOKEN' : 'CRYPTO',
+            last,
+            open24h: open24h || last,
+            high24h: high24h || last,
+            low24h: low24h || last,
+            vol24h: Math.max(vol24h, existing?.vol24h || 0)
+          });
+        }
+      }
+
+      const allTickerPairs = Array.from(dedupMap.values())
+        .sort((a, b) => b.vol24h - a.vol24h);
+
+      let filteredPairs;
+      if (universeType === 'TOKEN') {
+        filteredPairs = allTickerPairs.filter(p => p.market === 'TOKEN');
+      } else {
+        // Tam 150 pariteyi hacme göre al ve tamamını anında listeye yerleştir
+        filteredPairs = allTickerPairs.filter(p => p.market === 'CRYPTO').slice(0, 150);
+      }
+
+      for (const p of filteredPairs) {
+        wsEngine.lastPrices.set(p.symbol, p.last);
+        wsEngine.open24hMap.set(p.symbol, p.open24h);
+        wsEngine.vol24hMap.set(p.symbol, p.vol24h);
+      }
+
+      const existingMap = new Map((state.cache[universeType] || []).map(a => [a.symbol, a]));
+      const mergedList = filteredPairs.map(p => existingMap.get(p.symbol) || buildPreliminaryTickerAsset(p));
+
+      // Tüm 150 pariteyi anında önbelleğe yaz ve ekrana çiz
+      state.cache[universeType] = mergedList;
+      invalidateScreenerMemo();
+      renderScreener();
+      updateTopHeaderSymbolInfo();
+      setProgress(35);
 
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
       const dynCfg = deriveDynamicOkxConfig(hObj);
-      setProgress(5);
+      const qGen = okxCandleQueue.generation;
 
-      // 1. TEK İSTEKTE TOPLU TICKER ÇEK (/api/v5/market/tickers?instType=SPOT)
-      if (!state.okxTickers || forceRefresh) {
-        const tickJson = await fetchOkxWithRetry('https://www.okx.com/api/v5/market/tickers?instType=SPOT', { maxRetries: 4, baseDelayMs: 1000, timeoutMs: 4500 });
-        if (!tickJson || !tickJson.data || !Array.isArray(tickJson.data)) {
-          throw new Error('OKX toplu tickers yanıtı alınamadı');
-        }
-        applyBulkTickerPayload(tickJson.data);
-        state.okxTickers = tickJson.data
-          .filter(t => t.instId.endsWith('-USDT') && !/USDC|FDUSD|PYUSD|EUR/.test(t.instId))
-          .map(t => {
-            const last = parseFloat(t.last) || 0;
-            const open24h = parseFloat(t.open24h) || last;
-            const high24h = parseFloat(t.high24h) || Math.max(last, open24h);
-            const low24h = parseFloat(t.low24h) || Math.min(last, open24h);
-            const vol24Usd = parseFloat(t.volCcy24h) || 0;
-            return {
-              symbol: t.instId,
-              base: t.instId.replace('-USDT', ''),
-              vol24Usd,
-              last,
-              open24h,
-              high24h,
-              low24h
-            };
-          })
-          .filter(p => p.last > 0)
-          .sort((a, b) => b.vol24Usd - a.vol24Usd);
-      }
-
-      if (scanId !== activeUniverseScanId) return;
-
-      const isTok = p => isTokenizedBase(p.base);
-      const allPairs = state.okxTickers.filter(p => (target === 'TOKEN' ? isTok(p) : !isTok(p)));
-      if (!allPairs.length) throw new Error(`OKX ${target} listesi boş`);
-
-      // Watchlist ve ilk 20 görünür pariteye öncelik ver
-      const watchlistSymbolSet = new Set();
-      (state.proWatchlists || []).forEach(wl => {
-        (wl.items || []).forEach(it => {
-          if (it.type === 'symbol') watchlistSymbolSet.add(it.symbol);
-        });
-      });
-      if (state.selectedSymbol) watchlistSymbolSet.add(state.selectedSymbol);
-
+      const watchlistSyms = new Set(state.watchlist.map(w => w.symbol));
       const priorityPairs = [];
       const backgroundPairs = [];
-      allPairs.forEach((pair, idx) => {
-        if (idx < 20 || watchlistSymbolSet.has(pair.symbol)) {
-          priorityPairs.push(pair);
+
+      filteredPairs.forEach((pair, idx) => {
+        if (idx < 20 || watchlistSyms.has(pair.symbol) || pair.symbol === state.selectedSymbol) {
+          priorityPairs.push({ pair, idx });
         } else {
-          backgroundPairs.push(pair);
+          backgroundPairs.push({ pair, idx });
         }
       });
 
-      const orderedPairs = [...priorityPairs, ...backgroundPairs];
+      let completedCount = 0;
+      const totalPairs = Math.max(1, filteredPairs.length);
 
-      // 2. TÜM 150 PARİTEYİ TOPLU TICKER VERİSİYLE ANINDA LİSTEYE YERLEŞTİR (0ms BEKLEME)
-      const existingBySymbol = new Map((state.cache[target] || []).map(a => [a.symbol, a]));
-      const seededAssets = orderedPairs.map(pair => {
-        const prev = existingBySymbol.get(pair.symbol);
-        return prev || buildPreliminaryTickerAsset(pair);
-      });
-      const seededMap = new Map(seededAssets.map(a => [a.symbol, a]));
-
-      state.cache[target] = seededAssets;
-      invalidateScreenerMemo();
-      renderScreener();
-      renderProWatchlistUI();
-      updateTopHeaderSymbolInfo();
-      setProgress(15);
-
-      // 3. MUM VERİLERİNİ RATE-LIMIT KUYRUĞU (5'Lİ DALGALAR + 800MS GECİKME = ~6 REQ/SN) İLE ÇEK
-      let completedPairs = 0;
-      const totalPairs = orderedPairs.length;
-      let pendingUiRefresh = false;
-
-      const scheduleIncrementalScreenerPaint = () => {
-        if (pendingUiRefresh) return;
-        pendingUiRefresh = true;
-        setTimeout(() => {
-          pendingUiRefresh = false;
-          if (scanId !== activeUniverseScanId) return;
+      const hydratePair = async (pair) => {
+        if (scanId !== activeUniverseScanId) return null;
+        const asset = await fetchSingleOkxPair(pair, dynCfg);
+        if (scanId !== activeUniverseScanId) return null;
+        if (asset) {
+          const targetIdx = state.cache[universeType].findIndex(x => x.symbol === pair.symbol);
+          if (targetIdx !== -1) {
+            state.cache[universeType][targetIdx] = asset;
+          }
           invalidateScreenerMemo();
+        }
+        completedCount++;
+        if (completedCount % 6 === 0 || completedCount === totalPairs) {
+          const pct = Math.min(99, 35 + Math.round((completedCount / totalPairs) * 64));
+          setProgress(pct);
           renderScreener();
-          updateTopHeaderSymbolInfo();
-        }, 450);
+        }
+        return asset;
       };
 
-      const fetchPairCandlesQueued = async (pair, priority) => {
-        if (scanId !== activeUniverseScanId) return null;
-
-        // İki mum isteğini de kuyruğa (5'li dalgalar halinde) dahil et
-        const [jsonE, jsonV] = await Promise.all([
-          okxCandleQueue.enqueue(
-            () => fetchOkxWithRetry(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${dynCfg.okxE}&limit=160`, { maxRetries: 4, baseDelayMs: 1000 }),
-            priority,
-            queueGen
-          ),
-          okxCandleQueue.enqueue(
-            () => fetchOkxWithRetry(`https://www.okx.com/api/v5/market/candles?instId=${pair.symbol}&bar=${dynCfg.okxV}&limit=240`, { maxRetries: 4, baseDelayMs: 1000 }),
-            priority,
-            queueGen
-          )
-        ]);
-
-        if (scanId !== activeUniverseScanId) return null;
-
-        completedPairs++;
-        const pct = Math.min(99, 15 + Math.round((completedPairs / totalPairs) * 84));
-        setProgress(pct);
-
-        // 429 veya geçici ağ hatası sonrası veri alınamasa dahi pariteyi listeden SİLME!
-        if (!jsonE || !jsonE.data || jsonE.data.length < 12 || !jsonV || !jsonV.data || jsonV.data.length < 20) {
-          return null;
-        }
-
-        const rawEBars = jsonE.data.slice().reverse().map(r => ({
-          ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5],
-          quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
-        }));
-        const rawVBars = jsonV.data.slice().reverse().map(r => ({
-          ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5],
-          quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
-        }));
-
-        const eBars = dynCfg.eAgg > 1 ? aggregateCandles(rawEBars, dynCfg.eAgg) : rawEBars;
-        const vBars = dynCfg.vAgg > 1 ? aggregateCandles(rawVBars, dynCfg.vAgg) : rawVBars;
-        const cBars = aggregateCandles(vBars, dynCfg.cFromVRatio);
-        const tok = isTok(pair);
-
-        const lastClose = vBars[vBars.length - 1]?.c || pair.last;
-        wsEngine.lastPrices.set(pair.symbol, lastClose);
-
-        const existingObj = seededMap.get(pair.symbol);
-        if (existingObj) {
-          existingObj.category = tok ? 'OKX XSTOCK' : 'OKX SPOT';
-          existingObj.tvSymbol = tok ? tokenizedTvSymbol(pair.base) : `OKX:${pair.symbol.replace('-', '')}`;
-          existingObj.isPreliminary = false;
-          existingObj.rawEBars = rawEBars;
-          existingObj.eBars = eBars;
-          existingObj.rawVBars = rawVBars;
-          existingObj.vBars = vBars;
-          existingObj.cBars = cBars;
-          existingObj._rev = (existingObj._rev || 1) + 1;
-        }
-
-        scheduleIncrementalScreenerPaint();
-        return existingObj;
-      };
-
-      // Önce ekranda görünür ilk 20 pariteyi (Priority 0) yüksek öncelikle çek
-      await Promise.allSettled(priorityPairs.map(pair => fetchPairCandlesQueued(pair, 0)));
+      // Önce ekranda görünen ilk 20 parite + Watchlist pariteleri yüksek öncelikle işlenir
+      await Promise.all(
+        priorityPairs.map(({ pair }) => okxCandleQueue.enqueue(() => hydratePair(pair), 0, qGen))
+      );
 
       if (scanId !== activeUniverseScanId) return;
-      invalidateScreenerMemo();
       renderScreener();
-      updateTopHeaderSymbolInfo();
 
-      // Ardından kalan ~130 pariteyi (Priority 1) arayüzü kilitlemeden arka planda sırayla tamamla
-      Promise.allSettled(backgroundPairs.map(pair => fetchPairCandlesQueued(pair, 1))).then(() => {
-        if (scanId !== activeUniverseScanId) return;
-        invalidateScreenerMemo();
-        renderScreener();
-        updateTopHeaderSymbolInfo();
-        document.getElementById('refresh-spinner').classList.remove('animate-spin');
-        setProgress(100);
+      // Kalan pariteler 429 olmadan arka planda kuyruktan (max 2 eşzamanlı + 300ms) tamamlanır
+      Promise.all(
+        backgroundPairs.map(({ pair }) => okxCandleQueue.enqueue(() => hydratePair(pair), 1, qGen))
+      ).then(() => {
+        if (scanId === activeUniverseScanId) {
+          document.getElementById('refresh-spinner')?.classList.remove('animate-spin');
+          setProgress(100);
+          renderScreener();
+          updateBottomStatusBar();
+        }
       });
     }
 
-    function parseNormalizedStockBars(rawJson) {
-      const arr = Array.isArray(rawJson)
-        ? rawJson
-        : (rawJson?.bars || rawJson?.data || rawJson?.results || []);
-      if (!Array.isArray(arr)) return [];
+    async function fetchSingleOkxPair(pair, dynCfg) {
+      const eBar = dynCfg.okxE;
+      const vBar = dynCfg.okxV;
+      const eLimit = Math.min(280, Math.max(80, 50 * dynCfg.eAgg));
+      const vLimit = Math.min(300, Math.max(160, 26 * dynCfg.vAgg * dynCfg.cFromVRatio));
 
-      const mapped = arr.map(b => {
-        if (Array.isArray(b)) {
-          const ts = Number(b[0]) < 1e12 ? Number(b[0]) * 1000 : Number(b[0]);
-          const o = Number(b[1]), h = Number(b[2]), l = Number(b[3]), c = Number(b[4]), v = Number(b[5] || 0);
-          return { ts, o, h, l, c, v, quoteVol: c * v };
-        }
-        const rawTs = b.t || b.timestamp || b.openTime || b.time || b.datetime;
-        const ts = typeof rawTs === 'number'
-          ? (rawTs < 1e12 ? rawTs * 1000 : rawTs)
-          : new Date(rawTs).getTime();
-        const o = Number(b.o ?? b.open ?? 0);
-        const h = Number(b.h ?? b.high ?? 0);
-        const l = Number(b.l ?? b.low ?? 0);
-        const c = Number(b.c ?? b.close ?? 0);
-        const v = Number(b.v ?? b.volume ?? 0);
-        return { ts, o, h, l, c, v, quoteVol: c * v };
-      }).filter(b => b.c > 0 && !isNaN(b.ts));
+      // Önce backend in-memory cache (/api/okx/candles) üzerinden çek; yanıt gelmezse doğrudan OKX'e düş
+      const fetchCandleSeries = async (instId, bar, limit) => {
+        const srv = await fetchOkxWithRetry(
+          `/api/okx/candles?instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${limit}`,
+          { maxRetries: 1, timeoutMs: 3500 }
+        );
+        if (srv && Array.isArray(srv.data) && srv.data.length > 0) return srv;
+        return await fetchOkxWithRetry(
+          `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${limit}`,
+          { maxRetries: 3, baseDelayMs: 1000, timeoutMs: 4500 }
+        );
+      };
 
-      mapped.sort((a, b) => a.ts - b.ts);
-      return mapped;
-    }
+      const [resE, resV] = await Promise.all([
+        fetchCandleSeries(pair.symbol, eBar, eLimit),
+        fetchCandleSeries(pair.symbol, vBar, vLimit)
+      ]);
 
-    async function fetchSingleUsStockAsset(symbol) {
-      const sym = String(symbol).trim().toUpperCase();
-      let bars15m = [];
-      let bars1d = [];
+      if (!resE?.data?.length || !resV?.data?.length) return null;
 
-      try {
-        const [res15m, res1d] = await Promise.all([
-          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=15m`, 3500),
-          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=1d`, 3500)
-        ]);
-        if (res15m.ok) {
-          const j15 = await res15m.json();
-          bars15m = parseNormalizedStockBars(j15);
-        }
-        if (res1d.ok) {
-          const j1d = await res1d.json();
-          bars1d = parseNormalizedStockBars(j1d);
-        }
-      } catch {}
+      const parseBars = (arr) => arr.slice().reverse().map(r => ({
+        ts: +r[0],
+        o: +r[1],
+        h: +r[2],
+        l: +r[3],
+        c: +r[4],
+        v: +r[5],
+        quoteVol: r[7] ? +r[7] : (+r[4] * +r[5])
+      }));
 
-      if (bars15m.length < 12 || bars1d.length < 10) {
-        try {
-          const [fb1h, fb1d] = await Promise.all([
-            fetchWithTimeout(`https://biquote.io/api/${encodeURIComponent(sym)}/ohlc?timeframe=1h&limit=240`, 3500),
-            fetchWithTimeout(`https://biquote.io/api/${encodeURIComponent(sym)}/ohlc?timeframe=1d&limit=180`, 3500)
-          ]);
-          if (fb1h.ok && bars15m.length < 12) {
-            const jh = await fb1h.json();
-            bars15m = parseNormalizedStockBars((jh.bars || []).slice().reverse());
-          }
-          if (fb1d.ok && bars1d.length < 10) {
-            const jd = await fb1d.json();
-            bars1d = parseNormalizedStockBars((jd.bars || []).slice().reverse());
-          }
-        } catch {}
-      }
+      const rawEBars = parseBars(resE.data);
+      const rawVBars = parseBars(resV.data);
+      const eBars = dynCfg.eAgg > 1 ? aggregateCandles(rawEBars, dynCfg.eAgg) : rawEBars;
+      const vBars = dynCfg.vAgg > 1 ? aggregateCandles(rawVBars, dynCfg.vAgg) : rawVBars;
+      const cBars = aggregateCandles(vBars, dynCfg.cFromVRatio);
 
-      if (bars15m.length < 8 && bars1d.length < 8) return null;
+      const bars1H = eBar === '1H' ? rawEBars : (vBar === '1H' ? rawVBars : vBars);
+      const bars1D = vBar === '1Dutc' ? rawVBars : aggregateCandles(rawVBars, Math.max(1, dynCfg.volBarsPerDay));
+      const bars1W = aggregateCandles(bars1D, 5);
 
-      const bars65m = buildUsSession65mBars(bars15m);
-      const bars1h = aggregateCandles(bars15m, 4);
-      const bars1w = aggregateCandles(bars1d, 5);
-
-      const refLatest = bars15m.length ? bars15m[bars15m.length - 1] : bars1d[bars1d.length - 1];
-      const lastPx = refLatest.c;
-      const prevPx = bars1d.length >= 2 ? bars1d[bars1d.length - 2].c : refLatest.o;
-      wsEngine.lastPrices.set(sym, lastPx);
-      wsEngine.open24hMap.set(sym, prevPx);
+      const recentVolBars = rawVBars.slice(-(7 * dynCfg.volBarsPerDay));
+      const total7dQuoteVol = recentVolBars.reduce((acc, b) => acc + (b.quoteVol || 0), 0);
+      const avg7dVolM = total7dQuoteVol > 0 ? (total7dQuoteVol / 7) / 1e6 : (pair.vol24h / 1e6);
 
       return {
-        symbol: sym,
-        base: sym,
-        category: AMEX_ETF_SET.has(sym) ? 'US ETF' : 'US EQUITY',
-        tvSymbol: resolveStockChartSymbol(sym),
-        isOtc: true,
-        _rev: 1,
-        bars15m,
-        bars65m,
-        bars1h,
-        bars1d,
-        bars1w
+        symbol: pair.symbol,
+        base: pair.base,
+        displaySymbol: pair.displaySymbol,
+        market: pair.market,
+        rawEBars,
+        rawVBars,
+        eBars,
+        vBars,
+        cBars,
+        ema10_1H: computeLastEMA(bars1H, 10),
+        ema20_1H: computeLastEMA(bars1H, 20),
+        ema10_1D: computeLastEMA(bars1D, 10),
+        ema20_1D: computeLastEMA(bars1D, 20),
+        ema10_1W: computeLastEMA(bars1W, 10),
+        ema20_1W: computeLastEMA(bars1W, 20),
+        avg7dVolM,
+        _preliminary: false,
+        _rev: 1
       };
     }
 
     async function fetchUsStocksUniverse() {
-      const extraUserStocks = (state.userCustomSymbols && state.userCustomSymbols.STOCKS) || [];
-      const combinedList = Array.from(new Set([...US_STOCKS_CATALOG, ...extraUserStocks]));
+      setProgress(20);
+      const customList = state.userCustomSymbols.STOCKS || [];
+      const tickers = Array.from(new Set([...US_STOCKS_CATALOG, ...customList]));
 
-      setProgress(10);
-      let firstRenderDone = false;
+      const rawResults = await runParallelBatches(tickers, async (ticker) => {
+        try {
+          const [res15m, res1d] = await Promise.all([
+            fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(ticker)}&tf=15m`, 6500).then(r => r.ok ? r.json() : null),
+            fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(ticker)}&tf=1d`, 6500).then(r => r.ok ? r.json() : null)
+          ]);
 
-      const rawFetched = await runParallelBatches(
-        combinedList,
-        sym => fetchSingleUsStockAsset(sym),
-        8,
-        (done, total, partialResults) => {
-          const pct = Math.min(99, 10 + Math.round((done / total) * 89));
-          setProgress(pct);
-          if (!firstRenderDone && partialResults.length >= 10) {
-            firstRenderDone = true;
-            state.cache.STOCKS = partialResults.slice();
-            invalidateScreenerMemo();
-            renderScreener();
-          }
+          if (!Array.isArray(res15m) || res15m.length < 15) return null;
+
+          const mapBackendBars = (arr) => arr.map(b => ({
+            ts: Number(b.time),
+            o: Number(b.open),
+            h: Number(b.high),
+            l: Number(b.low),
+            c: Number(b.close),
+            v: Number(b.volume || 0),
+            quoteVol: Number(b.close) * Number(b.volume || 0)
+          })).filter(b => b.c > 0);
+
+          const bars15m = mapBackendBars(res15m);
+          const bars1d = Array.isArray(res1d) && res1d.length >= 10
+            ? mapBackendBars(res1d)
+            : aggregateCandles(bars15m, 26);
+
+          const bars65m = buildUsSession65mBars(bars15m);
+          const bars1w = aggregateCandles(bars1d, 5);
+          const bars1h = aggregateCandles(bars15m, 4);
+
+          const lastPx = bars15m[bars15m.length - 1].c;
+          const prevDayClose = bars1d.length >= 2 ? bars1d[bars1d.length - 2].c : bars15m[0].o;
+          const recentDays = bars1d.slice(-7);
+          const avg7dVolM = recentDays.length > 0
+            ? (recentDays.reduce((s, b) => s + b.quoteVol, 0) / recentDays.length) / 1e6
+            : 25;
+
+          wsEngine.lastPrices.set(ticker, lastPx);
+          wsEngine.open24hMap.set(ticker, prevDayClose);
+          wsEngine.vol24hMap.set(ticker, avg7dVolM * 1e6);
+
+          return {
+            symbol: ticker,
+            base: ticker,
+            displaySymbol: ticker,
+            market: 'STOCKS',
+            bars15m,
+            bars65m,
+            bars1d,
+            bars1w,
+            ema10_1H: computeLastEMA(bars1h, 10),
+            ema20_1H: computeLastEMA(bars1h, 20),
+            ema10_1D: computeLastEMA(bars1d, 10),
+            ema20_1D: computeLastEMA(bars1d, 20),
+            ema10_1W: computeLastEMA(bars1w, 10),
+            ema20_1W: computeLastEMA(bars1w, 20),
+            avg7dVolM,
+            _rev: 1
+          };
+        } catch {
+          return null;
         }
-      );
-
-      if (!rawFetched.length) throw new Error('ABD Hisse verisi (/api/stocks) alınamadı');
-
-      state.cache.STOCKS = rawFetched;
-      invalidateScreenerMemo();
-      renderScreener();
-      document.getElementById('refresh-spinner').classList.remove('animate-spin');
-      setProgress(100);
-    }
-
-    async function fetchSingleBiquoteAsset(item) {
-      const [res1h, res4h, res1d] = await Promise.all([
-        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1h&limit=240`, 3500),
-        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=4h&limit=200`, 3500),
-        fetchWithTimeout(`https://biquote.io/api/${item.symbol}/ohlc?timeframe=1d&limit=180`, 3500)
-      ]);
-
-      if (!res1h.ok || !res4h.ok || !res1d.ok) return null;
-      const [j1h, j4h, j1d] = await Promise.all([res1h.json(), res4h.json(), res1d.json()]);
-      if (!j1h.bars || j1h.bars.length < 15) return null;
-
-      const mapBars = arr => (arr || []).slice().reverse().map(b => ({
-        ts: new Date(b.openTime).getTime(),
-        o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close),
-        v: Number(b.volume) || 0,
-        quoteVol: (Number(b.volume) || 0) * Number(b.close)
-      })).filter(b => b.c > 0);
-
-      const bars1h = mapBars(j1h.bars);
-      const bars4h = mapBars(j4h.bars);
-      const bars1d = mapBars(j1d.bars);
-      const bars1w = aggregateCandles(bars1d, 5);
-      if (bars1h.length < 15) return null;
-
-      const lastPx = bars1h[bars1h.length - 1].c;
-      const prevPx = bars1d.length >= 2 ? bars1d[bars1d.length - 2].c : bars1h[0].o;
-      wsEngine.lastPrices.set(item.symbol, lastPx);
-      wsEngine.open24hMap.set(item.symbol, prevPx);
-
-      return { symbol: item.symbol, base: item.symbol, category: item.cat, tvSymbol: item.tv, isOtc: item.isOtc, _rev: 1, bars1h, bars4h, bars1d, bars1w };
-    }
-
-    function buildDynamicBarsForAsset(rawItem) {
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-
-      const selectSeriesByTf = (tfStr) => {
-        const mins = parseTimeframeToMinutes(tfStr) || 60;
-        if (mins === 65 && rawItem.bars65m && rawItem.bars65m.length >= 6) {
-          return rawItem.bars65m;
-        }
-        if (mins >= 7200) {
-          const weeks = Math.max(1, Math.round(mins / 10080));
-          const baseW = rawItem.bars1w || aggregateCandles(rawItem.bars1d || [], 5);
-          return weeks > 1 ? aggregateCandles(baseW, weeks) : baseW;
-        }
-        if (mins >= 1440) {
-          const days = Math.max(1, Math.round(mins / 1440));
-          const baseD = rawItem.bars1d || [];
-          return days > 1 ? aggregateCandles(baseD, days) : baseD;
-        }
-        if (mins >= 240 && rawItem.bars4h && rawItem.bars4h.length >= 12) {
-          const factor4h = Math.max(1, Math.round(mins / 240));
-          return factor4h > 1 ? aggregateCandles(rawItem.bars4h, factor4h) : rawItem.bars4h;
-        }
-        if (mins >= 60 && rawItem.bars1h && rawItem.bars1h.length >= 12) {
-          const factor1h = Math.max(1, Math.round(mins / 60));
-          return factor1h > 1 ? aggregateCandles(rawItem.bars1h, factor1h) : rawItem.bars1h;
-        }
-        if (rawItem.bars15m && rawItem.bars15m.length >= 12) {
-          const factor15m = Math.max(1, Math.round(mins / 15));
-          return factor15m > 1 ? aggregateCandles(rawItem.bars15m, factor15m) : rawItem.bars15m;
-        }
-        return rawItem.bars1h || rawItem.bars1d || [];
-      };
-
-      const eBars = selectSeriesByTf(hObj.e);
-      const vBars = selectSeriesByTf(hObj.v);
-      const cBars = selectSeriesByTf(hObj.c);
-
-      return {
-        symbol: rawItem.symbol,
-        base: rawItem.base,
-        category: rawItem.category,
-        tvSymbol: rawItem.tvSymbol,
-        isOtc: rawItem.isOtc,
-        _rev: rawItem._rev || 1,
-        eBars: eBars.length ? eBars : (rawItem.bars1d || []),
-        vBars: vBars.length ? vBars : (rawItem.bars1d || []),
-        cBars: cBars.length ? cBars : (rawItem.bars1d || []),
-        bars1h: rawItem.bars1h,
-        bars1d: rawItem.bars1d,
-        bars1w: rawItem.bars1w
-      };
-    }
-
-    async function fetchBiquoteUniverse(targetUniv) {
-      const list = CFD_CATALOG.map(c => ({ ...c, isOtc: true }));
-      setProgress(10);
-
-      const rawFetched = await runParallelBatches(
-        list,
-        item => fetchSingleBiquoteAsset(item),
-        8,
-        (done, total) => {
-          const pct = Math.min(99, 10 + Math.round((done / total) * 89));
-          setProgress(pct);
-        }
-      );
-
-      if (!rawFetched.length) throw new Error(`biquote.io ${targetUniv} verisi alınamadı`);
-
-      state.cache[targetUniv] = rawFetched;
-      invalidateScreenerMemo();
-      renderScreener();
-      document.getElementById('refresh-spinner').classList.remove('animate-spin');
-      setProgress(100);
-    }
-
-    async function hydrateUserCustomSymbolsForUniverse(univ) {
-      const list = (state.userCustomSymbols && state.userCustomSymbols[univ]) || [];
-      if (!list.length) return;
-      for (const sym of list) {
-        if ((state.cache[univ] || []).some(x => x.symbol === sym)) continue;
-        await addSymbolInternal(sym, univ, false);
-      }
-      invalidateScreenerMemo();
-      renderScreener();
-    }
-
-    async function addSymbolInternal(raw, targetUnivHint = null, notify = true) {
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-      const dynCfg = deriveDynamicOkxConfig(hObj);
-      const norm = normalizeTerminalSymbol(raw);
-
-      if (norm.endsWith('-USDT')) {
-        const base = norm.slice(0, -5);
-        const [jsonE, jsonV] = await Promise.all([
-          fetchOkxWithRetry(`https://www.okx.com/api/v5/market/candles?instId=${norm}&bar=${dynCfg.okxE}&limit=160`, { maxRetries: 4, baseDelayMs: 1000 }),
-          fetchOkxWithRetry(`https://www.okx.com/api/v5/market/candles?instId=${norm}&bar=${dynCfg.okxV}&limit=240`, { maxRetries: 4, baseDelayMs: 1000 })
-        ]);
-        if (!jsonE || !jsonE.data || jsonE.data.length < 12 || !jsonV || !jsonV.data || jsonV.data.length < 20) return false;
-
-        const rawEBars = jsonE.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
-        const rawVBars = jsonV.data.slice().reverse().map(r => ({ ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5], quoteVol: r[7] ? +r[7] : (+r[4] * +r[5]) }));
-        const eBars = dynCfg.eAgg > 1 ? aggregateCandles(rawEBars, dynCfg.eAgg) : rawEBars;
-        const vBars = dynCfg.vAgg > 1 ? aggregateCandles(rawVBars, dynCfg.vAgg) : rawVBars;
-        const cBars = aggregateCandles(vBars, dynCfg.cFromVRatio);
-        const isTok = targetUnivHint === 'TOKEN' || isTokenizedBase(base);
-        if (isTok && !isTokenizedBase(base)) {
-          state.userExtraXStocks.add(base);
-        }
-        const univ = isTok ? 'TOKEN' : 'CRYPTO';
-        const asset = {
-          symbol: norm,
-          base,
-          category: isTok ? 'OKX XSTOCK' : 'OKX SPOT',
-          tvSymbol: isTok ? tokenizedTvSymbol(base) : `OKX:${norm.replace('-', '')}`,
-          isOtc: false,
-          isPreliminary: false,
-          _rev: 1,
-          rawEBars,
-          eBars,
-          rawVBars,
-          vBars,
-          cBars
-        };
-        const idx = state.cache[univ].findIndex(x => x.symbol === norm);
-        if (idx >= 0) state.cache[univ][idx] = asset;
-        else state.cache[univ].unshift(asset);
-        wsEngine.lastPrices.set(norm, vBars[vBars.length - 1].c);
-        if (wsEngine.enabled) syncOkxTickerSubscriptions();
-        if (notify) showToast(`${norm} eklendi`, 'success');
-        return true;
-      }
-
-      const cfdMeta = CFD_CATALOG.find(c => c.symbol === norm);
-      if (cfdMeta) {
-        const asset = await fetchSingleBiquoteAsset({ ...cfdMeta, isOtc: true });
-        if (!asset) return false;
-        const idx = state.cache.CFD.findIndex(x => x.symbol === norm);
-        if (idx >= 0) state.cache.CFD[idx] = asset;
-        else state.cache.CFD.unshift(asset);
-        if (notify) showToast(`${norm} eklendi`, 'success');
-        return true;
-      }
-
-      const stockAsset = await fetchSingleUsStockAsset(norm);
-      if (!stockAsset) return false;
-      US_STOCK_SET.add(norm);
-      const idx = state.cache.STOCKS.findIndex(x => x.symbol === norm);
-      if (idx >= 0) state.cache.STOCKS[idx] = stockAsset;
-      else state.cache.STOCKS.unshift(stockAsset);
-      if (notify) showToast(`${norm} eklendi`, 'success');
-      return true;
-    }
-
-    // =========================================================================
-    // 12. E-V-C PRESETS (S01–S04), ADR_V NORMALIZATION & 5-SLIDER FILTER ENGINE
-    // =========================================================================
-    const EVC_PRESET_INFO = {
-      S01: { title: 'S01 — Taze İtki & E-V-C Hizası', desc: 'C trendi ve V yapısı hizalı iken E tetikleyici diliminde ≥ 1.8× ADR_E genişleme veren taze breakout adayları.' },
-      S02: { title: 'S02 — V Sıkışma & Trend Devamı', desc: 'C ve V yukarı yönlü iken V ve E dilimlerinde fiyatın EMA5/10/20 üzerinde dar bantta (coil) sıkıştığı pariteler.' },
-      S03: { title: 'S03 — Yüksek Momentum Süper Trend', desc: 'C (F1 ≥ 2.5× ADR_C), V (F2 ≥ 2.0× ADR_V) ve E (F3 ≥ 1.5× ADR_E) üçlüsünün tamamında yüksek verimli trend.' },
-      S04: { title: 'S04 — Sığ Geri Çekilme (Pullback)', desc: 'Güçlü C & V trendi içinde E diliminde derinleşmeyen kontrollü geri çekilme ve tekrar yön alma kurulumları.' }
-    };
-
-    function bindEvcHoverTooltips() {
-      const tipBox = document.getElementById('evc-hover-tooltip');
-      if (!tipBox) return;
-
-      document.querySelectorAll('[data-evc-tip]').forEach(el => {
-        el.addEventListener('mouseenter', (e) => {
-          const key = el.dataset.evcTip;
-          const info = EVC_PRESET_INFO[key];
-          if (!info) return;
-          tipBox.innerHTML = `<div class="font-mono font-bold text-[#699bff] mb-0.5">${info.title}</div><div class="text-ziks-muted">${info.desc}</div>`;
-          tipBox.classList.remove('hidden');
-          const rect = el.getBoundingClientRect();
-          tipBox.style.left = `${Math.min(window.innerWidth - 305, Math.max(8, rect.left))}px`;
-          tipBox.style.top = `${rect.bottom + 6}px`;
-        });
-        el.addEventListener('mouseleave', () => tipBox.classList.add('hidden'));
+      }, 6, (done, total) => {
+        setProgress(20 + Math.round((done / total) * 75));
       });
+
+      state.cache.STOCKS = rawResults;
+      document.getElementById('refresh-spinner')?.classList.remove('animate-spin');
+      setProgress(100);
+      invalidateScreenerMemo();
+      renderScreener();
+      updateTopHeaderSymbolInfo();
     }
 
-    const evalMemoCache = new Map();
+    function buildDynamicBarsForAsset(rawAsset) {
+      if (!rawAsset) return null;
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+
+      if (rawAsset.market === 'STOCKS' && rawAsset.bars15m && rawAsset.bars1d) {
+        const resolveStockTfBars = (tfStr) => {
+          const clean = String(tfStr || '').trim();
+          const mins = parseTimeframeToMinutes(clean) || 65;
+          if (clean === '65m' || mins === 65) return rawAsset.bars65m;
+          if (clean === '15m' || mins === 15) return rawAsset.bars15m;
+          if (clean === '1D' || clean === 'D' || mins === 1440) return rawAsset.bars1d;
+          if (clean === '1W' || clean === 'W' || mins === 10080) return rawAsset.bars1w;
+          if (mins < 1440) {
+            const factor = Math.max(1, Math.round(mins / 15));
+            return aggregateCandles(rawAsset.bars15m, factor);
+          }
+          const dayFactor = Math.max(1, Math.round(mins / 1440));
+          return aggregateCandles(rawAsset.bars1d, dayFactor);
+        };
+
+        return {
+          ...rawAsset,
+          eBars: resolveStockTfBars(hObj.e),
+          vBars: resolveStockTfBars(hObj.v),
+          cBars: resolveStockTfBars(hObj.c)
+        };
+      }
+
+      if (!rawAsset.bars1h) return rawAsset;
+      const dynCfg = deriveDynamicOkxConfig(hObj);
+      const eFactor = Math.max(1, Math.round((parseTimeframeToMinutes(hObj.e) || 60) / 60));
+      const vFactor = Math.max(1, Math.round((parseTimeframeToMinutes(hObj.v) || 360) / 60));
+      const eBars = aggregateCandles(rawAsset.bars1h, eFactor);
+      const vBars = aggregateCandles(rawAsset.bars1h, vFactor);
+      const cBars = aggregateCandles(vBars, dynCfg.cFromVRatio);
+      return { ...rawAsset, eBars, vBars, cBars };
+    }
+
+    async function fetchBiquoteUniverse(universeType) {
+      setProgress(25);
+      const customList = (state.userCustomSymbols[universeType] || []).map(sym => ({
+        symbol: sym, cat: 'CUSTOM', tv: formatDmSymbol(sym), name: `${sym} Custom CFD`
+      }));
+      const catalog = [...CFD_CATALOG, ...customList];
+
+      const rawResults = await runParallelBatches(catalog, async (item) => {
+        try {
+          const url = `https://www.biquote.com/api/v1/klines?symbol=${encodeURIComponent(item.symbol)}&interval=1h&limit=360`;
+          const res = await fetchWithTimeout(url, 6000);
+          if (!res.ok) return null;
+          const raw = await res.json();
+          const arr = Array.isArray(raw) ? raw : (raw.data || []);
+          if (!arr || arr.length < 30) return null;
+
+          const bars1h = arr.map(r => Array.isArray(r)
+            ? { ts: +r[0], o: +r[1], h: +r[2], l: +r[3], c: +r[4], v: +r[5] || 1000, quoteVol: (+r[4]) * (+r[5] || 1000) }
+            : { ts: +(r.time || r.t || r.ts), o: +(r.open || r.o), h: +(r.high || r.h), l: +(r.low || r.l), c: +(r.close || r.c), v: +(r.volume || r.v || 1000), quoteVol: +(r.close || r.c) * +(r.volume || r.v || 1000) }
+          ).filter(b => b.c > 0);
+
+          if (bars1h.length < 30) return null;
+          const lastPx = bars1h[bars1h.length - 1].c;
+          const open24 = bars1h[Math.max(0, bars1h.length - 24)].o;
+          wsEngine.lastPrices.set(item.symbol, lastPx);
+          wsEngine.open24hMap.set(item.symbol, open24);
+          wsEngine.vol24hMap.set(item.symbol, 50e6);
+
+          const bars1d = aggregateCandles(bars1h, 24);
+          const bars1w = aggregateCandles(bars1d, 5);
+
+          return {
+            symbol: item.symbol,
+            base: item.symbol,
+            displaySymbol: item.symbol,
+            market: universeType,
+            cat: item.cat,
+            bars1h,
+            ema10_1H: computeLastEMA(bars1h, 10),
+            ema20_1H: computeLastEMA(bars1h, 20),
+            ema10_1D: computeLastEMA(bars1d, 10),
+            ema20_1D: computeLastEMA(bars1d, 20),
+            ema10_1W: computeLastEMA(bars1w, 10),
+            ema20_1W: computeLastEMA(bars1w, 20),
+            avg7dVolM: 50,
+            _rev: 1
+          };
+        } catch { return null; }
+      }, 6, (done, total) => {
+        setProgress(25 + Math.round((done / total) * 70));
+      });
+
+      state.cache[universeType] = rawResults;
+      document.getElementById('refresh-spinner')?.classList.remove('animate-spin');
+      setProgress(100);
+      invalidateScreenerMemo();
+      renderScreener();
+      updateTopHeaderSymbolInfo();
+    }
+
+    // =========================================================================
+    // 12. E-V-C MULTI-TIMEFRAME & ADR_V NORMALIZED SCORING ENGINE
+    // =========================================================================
+    const screenerMemoCache = new Map();
 
     function invalidateScreenerMemo() {
-      evalMemoCache.clear();
+      screenerMemoCache.clear();
     }
 
     function evaluateAssetMemoized(asset) {
-      const key = `${asset.symbol}|${asset._rev || 1}|${state.direction}|${state.activeHorizon}|${state.horizons[state.activeHorizon].e}|${state.horizons[state.activeHorizon].v}|${state.horizons[state.activeHorizon].c}`;
-      if (evalMemoCache.has(key)) return evalMemoCache.get(key);
-      const res = evaluateAsset(asset);
-      evalMemoCache.set(key, res);
-      return res;
+      const key = `${asset.symbol}|${state.direction}|${state.activeHorizon}|${asset._rev || 0}`;
+      const hit = screenerMemoCache.get(key);
+      if (hit) return hit;
+      const val = evaluateAsset(asset);
+      screenerMemoCache.set(key, val);
+      return val;
     }
 
     function evaluateAsset(asset) {
       const isLong = state.direction === 'LONG';
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-      const dynCfg = deriveDynamicOkxConfig(hObj);
+
+      if (asset._preliminary) {
+        const lastPrice = wsEngine.lastPrices.get(asset.symbol) || asset.eBars[asset.eBars.length - 1]?.c || 0;
+        const open24 = wsEngine.open24hMap.get(asset.symbol) || lastPrice;
+        const net24Pct = open24 > 0 ? ((lastPrice - open24) / open24) * 100 : (asset._preliminaryNet24Pct || 0);
+        const dir24Pct = isLong ? net24Pct : -net24Pct;
+        const adrVPct = asset._preliminaryAdrVPct || 1.0;
+        const multEst = adrVPct > 0 ? (dir24Pct / adrVPct) : 0;
+
+        return {
+          ...asset,
+          lastPrice,
+          adrEPct: adrVPct * 0.5,
+          adrVPct,
+          adrCPct: adrVPct * 2.2,
+          f1NetPct: net24Pct,
+          f2NetPct: net24Pct * 0.7,
+          f3NetPct: net24Pct * 0.35,
+          f1AdrMult: multEst,
+          f2AdrMult: multEst * 0.8,
+          f3AdrMult: multEst * 0.5,
+          compositeAdrScore: multEst,
+          s01Pass: false,
+          s02Pass: false,
+          s03Pass: false,
+          s04Pass: false
+        };
+      }
 
       const eBars = asset.eBars || [];
       const vBars = asset.vBars || [];
       const cBars = asset.cBars || [];
 
-      const lastPrice = vBars.length ? vBars[vBars.length - 1].c : (wsEngine.lastPrices.get(asset.symbol) || 0);
-
-      // Eğer parite henüz toplu ticker aşamasındaysa (mumları kuyrukta bekleniyorsa),
-      // 24s yüksek/düşük/açılış verisinden tutarlı başlangıç ADR ve F1/F2/F3 değerleri hesapla
-      if (asset.isPreliminary) {
-        const open24 = asset.tickerOpen24h || wsEngine.open24hMap.get(asset.symbol) || lastPrice;
-        const high24 = asset.tickerHigh24h || lastPrice;
-        const low24 = asset.tickerLow24h || lastPrice;
-        const chg24Pct = open24 > 0 ? ((lastPrice - open24) / open24) * 100 : 0;
-        const range24Pct = lastPrice > 0 ? Math.max(0.25, ((high24 - low24) / lastPrice) * 100) : 1.0;
-
-        const adrVPct = Math.max(0.25, range24Pct * 0.45);
-        const adrEPct = Math.max(0.15, adrVPct * 0.45);
-        const adrCPct = Math.max(0.5, adrVPct * 2.1);
-
-        const dirChg = isLong ? chg24Pct : -chg24Pct;
-        const f1NetPct = chg24Pct * 1.15;
-        const f2NetPct = chg24Pct * 0.85;
-        const f3NetPct = chg24Pct * 0.45;
-
-        const f1AdrMult = Math.max(0, (dirChg * 1.15) / Math.max(0.05, adrCPct));
-        const f2AdrMult = Math.max(0, (dirChg * 0.85) / Math.max(0.05, adrVPct));
-        const f3AdrMult = Math.max(0, (dirChg * 0.45) / Math.max(0.05, adrEPct));
-
-        const vol24 = wsEngine.vol24hMap.get(asset.symbol) || 0;
-        const avg7dVolM = vol24 > 0 ? (vol24 / 1e6) : 0;
-        const compositeAdrScore = Number(((f1AdrMult * 0.4 + f2AdrMult * 0.35 + f3AdrMult * 0.25) * 10).toFixed(1));
-
-        return {
-          ...asset,
-          lastPrice,
-          adrEPct,
-          adrVPct,
-          adrCPct,
-          f1NetPct,
-          f2NetPct,
-          f3NetPct,
-          f1AdrMult,
-          f2AdrMult,
-          f3AdrMult,
-          avg7dVolM,
-          chg24Pct,
-          emaMap: {
-            '1H_10': lastPrice,
-            '1D_10': lastPrice,
-            '1W_10': lastPrice,
-            '1H_20': lastPrice,
-            '1D_20': lastPrice,
-            '1W_20': lastPrice
-          },
-          matchedPresets: {
-            S01: dirChg >= 2.5 && f3AdrMult >= 1.2,
-            S02: Math.abs(chg24Pct) <= 2.0 && adrVPct >= 1.0,
-            S03: dirChg >= 5.0 && f2AdrMult >= 1.8,
-            S04: dirChg >= 1.5 && dirChg <= 6.0
-          },
-          compositeAdrScore
-        };
-      }
+      const lastPrice = eBars[eBars.length - 1]?.c || vBars[vBars.length - 1]?.c || 0;
 
       const adrEPct = computeAdr21Pct(eBars);
       const adrVPct = computeAdr21Pct(vBars);
       const adrCPct = computeAdr21Pct(cBars);
 
-      const mF1 = computeLookbackMetrics(cBars, 25, isLong);
-      const mF2 = computeLookbackMetrics(vBars, 30, isLong);
-      const mF3 = computeLookbackMetrics(eBars, 9, isLong);
+      const cM = computeLookbackMetrics(cBars, 25, isLong);
+      const vM = computeLookbackMetrics(vBars, 30, isLong);
+      const eM = computeLookbackMetrics(eBars, 9, isLong);
 
-      const f1AdrMult = Math.max(0, mF1.dirPct / Math.max(0.05, adrCPct));
-      const f2AdrMult = Math.max(0, mF2.dirPct / Math.max(0.05, adrVPct));
-      const f3AdrMult = Math.max(0, mF3.dirPct / Math.max(0.05, adrEPct));
+      const cStruct = analyzeStructure(cBars, isLong);
+      const vStruct = analyzeStructure(vBars, isLong);
+      const eStruct = analyzeStructure(eBars, isLong);
 
-      const stC = analyzeStructure(cBars, isLong);
-      const stV = analyzeStructure(vBars, isLong);
-      const stE = analyzeStructure(eBars, isLong);
+      const f1AdrMult = adrCPct > 0 ? (cM.dirPct / adrCPct) : 0;
+      const f2AdrMult = adrVPct > 0 ? (vM.dirPct / adrVPct) : 0;
+      const f3AdrMult = adrEPct > 0 ? (eM.dirPct / adrEPct) : 0;
 
-      const volSlice = vBars.slice(-Math.min(vBars.length, dynCfg.volBarsPerDay * 7));
-      const totalQuoteVol = volSlice.reduce((acc, b) => acc + (b.quoteVol || 0), 0);
-      const estDays = Math.max(1, volSlice.length / Math.max(1, dynCfg.volBarsPerDay));
-      let avg7dVolM = (totalQuoteVol / estDays) / 1e6;
-      if (avg7dVolM <= 0 && wsEngine.vol24hMap.has(asset.symbol)) {
-        avg7dVolM = (wsEngine.vol24hMap.get(asset.symbol) || 0) / 1e6;
-      }
+      const s01Pass =
+        f1AdrMult >= 1.5 &&
+        f2AdrMult >= 1.0 &&
+        f3AdrMult >= 0.6 &&
+        cStruct.above50 &&
+        vStruct.trendOk &&
+        eStruct.aligned;
 
-      const open24 = wsEngine.open24hMap.get(asset.symbol);
-      const chg24Pct = (open24 && open24 > 0 && lastPrice > 0)
-        ? ((lastPrice - open24) / open24) * 100
-        : mF3.netPct;
+      const s02Pass =
+        cStruct.above50 &&
+        f1AdrMult >= 1.0 &&
+        vStruct.trendOk &&
+        eM.absRangePct <= (adrEPct * 2.2) &&
+        eStruct.coilSpreadPct <= Math.max(0.25, adrEPct * 0.45);
 
-      const bars1hRef = asset.bars1h || eBars;
-      const bars1dRef = asset.bars1d || cBars;
-      const bars1wRef = asset.bars1w || aggregateCandles(bars1dRef, 5);
+      const s03Pass =
+        cStruct.above50 &&
+        f1AdrMult >= 1.0 &&
+        f2AdrMult >= 0.6 &&
+        f3AdrMult >= 1.4 &&
+        eStruct.aligned &&
+        eM.efficiency >= 0.50;
 
-      const emaMap = {
-        '1H_10': computeLastEMA(bars1hRef, 10),
-        '1D_10': computeLastEMA(bars1dRef, 10),
-        '1W_10': computeLastEMA(bars1wRef, 10),
-        '1H_20': computeLastEMA(bars1hRef, 20),
-        '1D_20': computeLastEMA(bars1dRef, 20),
-        '1W_20': computeLastEMA(bars1wRef, 20)
-      };
+      const s04Pass =
+        cStruct.above50 &&
+        vStruct.trendOk &&
+        f2AdrMult >= 0.8 &&
+        f3AdrMult < 0 &&
+        Math.abs(f3AdrMult) <= 1.2 &&
+        (isLong ? eStruct.lastClose >= eStruct.ema20 * 0.996 : eStruct.lastClose <= eStruct.ema20 * 1.004);
 
-      const isS01 = stC.above50 && stV.trendOk && f2AdrMult >= 1.2 && f3AdrMult >= 1.6 && mF3.efficiency >= 0.30;
-      const isS02 = stC.above50 && stV.trendOk && stE.trendOk && stV.coilSpreadPct <= (adrVPct * 1.35) && stE.coilSpreadPct <= (adrEPct * 1.25);
-      const isS03 = stC.aligned && stV.aligned && f1AdrMult >= 2.2 && f2AdrMult >= 1.8 && f3AdrMult >= 1.2 && mF2.efficiency >= 0.28;
-      const isS04 = stC.above50 && stV.aligned && f2AdrMult >= 1.5 && mF3.maxPullbackPct <= (adrVPct * 1.8) && mF3.dirPct > 0;
-
-      const compositeAdrScore = Number((
-        (f1AdrMult * 0.40 + f2AdrMult * 0.35 + f3AdrMult * 0.25) * 10 +
-        (stV.aligned ? 6 : 0) +
-        (mF3.efficiency * 8)
-      ).toFixed(1));
+      const compositeAdrScore = (f1AdrMult * 0.40) + (f2AdrMult * 0.35) + (f3AdrMult * 0.25);
 
       return {
         ...asset,
@@ -4704,204 +4764,182 @@
         adrEPct,
         adrVPct,
         adrCPct,
-        f1NetPct: mF1.netPct,
-        f2NetPct: mF2.netPct,
-        f3NetPct: mF3.netPct,
+        f1NetPct: cM.netPct,
+        f2NetPct: vM.netPct,
+        f3NetPct: eM.netPct,
         f1AdrMult,
         f2AdrMult,
         f3AdrMult,
-        avg7dVolM,
-        chg24Pct,
-        emaMap,
-        matchedPresets: { S01: isS01, S02: isS02, S03: isS03, S04: isS04 },
-        compositeAdrScore
+        compositeAdrScore,
+        s01Pass,
+        s02Pass,
+        s03Pass,
+        s04Pass
       };
     }
 
-    function countActiveDrawerFilters(prof) {
+    // =========================================================================
+    // 13. FILTERS DRAWER STATE & 5 INTERACTIVE SLIDER CONTROLS
+    // =========================================================================
+    let filtersDrawerOpen = false;
+
+    function toggleFiltersDrawer(forceState) {
+      filtersDrawerOpen = typeof forceState === 'boolean' ? forceState : !filtersDrawerOpen;
+      const drawer = document.getElementById('filters-drawer-panel');
+      const arrow = document.getElementById('filters-drawer-arrow');
+      if (drawer) {
+        drawer.classList.toggle('open', filtersDrawerOpen);
+        drawer.classList.toggle('closed', !filtersDrawerOpen);
+      }
+      if (arrow) {
+        arrow.textContent = filtersDrawerOpen ? '▼' : '▲';
+      }
+      if (filtersDrawerOpen) {
+        syncFiltersDrawerUI();
+      }
+    }
+
+    function countActiveFiltersInProfile(prof) {
       if (!prof || !prof.enabled) return 0;
       let count = 0;
       if (prof.priceEnabled && (prof.priceMinIdx > 0 || prof.priceMaxIdx < 100)) count++;
       if (prof.volStepIdx > 0) count++;
       if (prof.changeEnabled && (prof.chgMin > -25 || prof.chgMax < 25)) count++;
       if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0) count++;
-      if (prof.adrEnabled && prof.adrMinPct > 0.1) count++;
+      if (prof.adrEnabled) count++;
       return count;
-    }
-
-    function applyFiltersAndSort(assets) {
-      const prof = getActiveMarketProfile();
-      const filtersOn = !!prof.enabled;
-
-      const minPrice = sliderIdxToPrice(prof.priceMinIdx);
-      const maxPrice = sliderIdxToPrice(prof.priceMaxIdx);
-      const minVolM = (VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0]).minM;
-
-      let evaluated = assets.map(evaluateAssetMemoized);
-
-      evaluated = evaluated.filter(a => {
-        if (filtersOn) {
-          if (prof.adrEnabled && a.adrVPct < prof.adrMinPct) return false;
-          if (prof.volStepIdx > 0 && !a.isOtc && a.avg7dVolM < minVolM) return false;
-
-          if (prof.priceEnabled) {
-            if (a.lastPrice < minPrice) return false;
-            if (maxPrice !== Infinity && a.lastPrice > maxPrice) return false;
-          }
-
-          if (prof.changeEnabled) {
-            const refChg = a.chg24Pct;
-            if (refChg < prof.chgMin || refChg > prof.chgMax) return false;
-          }
-
-          if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0) {
-            for (const condKey of prof.emaConditions) {
-              const emaVal = a.emaMap[condKey] || 0;
-              if (emaVal <= 0) continue;
-              if (prof.emaDir === 'ABOVE' && a.lastPrice <= emaVal) return false;
-              if (prof.emaDir === 'BELOW' && a.lastPrice >= emaVal) return false;
-            }
-          }
-        }
-
-        if (state.preset !== 'ALL' && !a.matchedPresets[state.preset]) return false;
-
-        return true;
-      });
-
-      const dir = state.sortDir === 'desc' ? -1 : 1;
-      evaluated.sort((a, b) => {
-        const va = a[state.sortCol] ?? 0;
-        const vb = b[state.sortCol] ?? 0;
-        return (va - vb) * dir;
-      });
-
-      return evaluated;
-    }
-
-    // =========================================================================
-    // 13. FILTERS DRAWER UI & SLIDER HANDLERS
-    // =========================================================================
-    let isFiltersDrawerOpen = false;
-
-    function toggleFiltersDrawer(forceState = null) {
-      const panel = document.getElementById('filters-drawer-panel');
-      const arrow = document.getElementById('filters-drawer-arrow');
-      isFiltersDrawerOpen = forceState !== null ? forceState : !isFiltersDrawerOpen;
-
-      panel.classList.toggle('open', isFiltersDrawerOpen);
-      panel.classList.toggle('closed', !isFiltersDrawerOpen);
-      if (arrow) arrow.textContent = isFiltersDrawerOpen ? '▼' : '▲';
-
-      if (isFiltersDrawerOpen) {
-        syncFiltersDrawerUI();
-      }
     }
 
     function syncFiltersDrawerUI() {
       const prof = getActiveMarketProfile();
-      const activeCount = countActiveDrawerFilters(prof);
 
-      document.getElementById('filters-drawer-title').textContent = prof.title || `${getActiveProfileKey()} SETTINGS`;
-      document.getElementById('drawer-active-count-badge').textContent = `${activeCount} AKTİF`;
+      const titleEl = document.getElementById('filters-drawer-title');
+      if (titleEl) titleEl.textContent = prof.title;
 
+      const activeCount = countActiveFiltersInProfile(prof);
+      const drawerBadge = document.getElementById('drawer-active-count-badge');
       const statusBadge = document.getElementById('status-active-filter-badge');
-      if (statusBadge) {
-        statusBadge.textContent = `${activeCount} FİLTRE`;
-        statusBadge.classList.toggle('hidden', activeCount === 0);
-      }
-
       const headerPill = document.getElementById('screener-filters-count-pill');
-      if (headerPill) {
-        headerPill.textContent = String(activeCount);
+
+      if (drawerBadge) drawerBadge.textContent = `${activeCount} AKTİF`;
+      if (headerPill) headerPill.textContent = String(activeCount);
+      if (statusBadge) {
+        if (activeCount > 0) {
+          statusBadge.textContent = `${activeCount} FİLTRE`;
+          statusBadge.classList.remove('hidden');
+        } else {
+          statusBadge.classList.add('hidden');
+        }
       }
 
       const masterBtn = document.getElementById('filters-master-toggle-btn');
       const masterDot = document.getElementById('filters-master-dot');
       const masterLbl = document.getElementById('filters-master-label');
       const drawerBody = document.getElementById('filters-drawer-body');
-
-      if (prof.enabled) {
-        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
-        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
-        masterLbl.textContent = 'ON';
-        drawerBody.classList.remove('opacity-45');
-      } else {
-        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-ziks-panel border border-ziks-border font-mono text-[10px] font-bold text-ziks-muted flex items-center gap-1.5 cursor-pointer transition';
-        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-ziks-muted';
-        masterLbl.textContent = 'OFF';
-        drawerBody.classList.add('opacity-45');
+      if (masterBtn && masterDot && masterLbl) {
+        if (prof.enabled) {
+          masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
+          masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
+          masterLbl.textContent = 'ON';
+          if (drawerBody) drawerBody.classList.remove('opacity-45', 'pointer-events-none');
+        } else {
+          masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#f23645]/15 border border-[#f23645]/40 font-mono text-[10px] font-bold text-[#f23645] flex items-center gap-1.5 cursor-pointer transition';
+          masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+          masterLbl.textContent = 'OFF';
+          if (drawerBody) drawerBody.classList.add('opacity-45', 'pointer-events-none');
+        }
       }
 
-      const pBtn = document.getElementById('toggle-filter-price');
-      pBtn.textContent = prof.priceEnabled ? 'ON' : 'OFF';
-      pBtn.className = prof.priceEnabled
-        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      const priceToggle = document.getElementById('toggle-filter-price');
+      if (priceToggle) {
+        priceToggle.textContent = prof.priceEnabled ? 'ON' : 'OFF';
+        priceToggle.className = prof.priceEnabled
+          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
+          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      }
       document.getElementById('slider-price-min').value = prof.priceMinIdx;
       document.getElementById('slider-price-max').value = prof.priceMaxIdx;
       document.getElementById('lbl-price-min').textContent = formatSliderPriceLabel(prof.priceMinIdx);
       document.getElementById('lbl-price-max').textContent = formatSliderPriceLabel(prof.priceMaxIdx);
-      const pFill = document.getElementById('track-price-fill');
-      pFill.style.left = `${prof.priceMinIdx}%`;
-      pFill.style.right = `${100 - prof.priceMaxIdx}%`;
+      const trackPrice = document.getElementById('track-price-fill');
+      if (trackPrice) {
+        trackPrice.style.left = `${prof.priceMinIdx}%`;
+        trackPrice.style.right = `${100 - prof.priceMaxIdx}%`;
+      }
 
-      const vStep = VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0];
+      const volStep = VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0];
       document.getElementById('slider-vol-step').value = prof.volStepIdx;
-      document.getElementById('lbl-vol-step').textContent = vStep.label;
-      document.getElementById('badge-vol-state').textContent = vStep.label;
-      document.getElementById('track-vol-fill').style.width = `${(prof.volStepIdx / 5) * 100}%`;
+      document.getElementById('lbl-vol-step').textContent = volStep.label;
+      document.getElementById('badge-vol-state').textContent = volStep.label;
+      const trackVol = document.getElementById('track-vol-fill');
+      if (trackVol) {
+        trackVol.style.width = `${(prof.volStepIdx / 5) * 100}%`;
+      }
 
-      const cBtn = document.getElementById('toggle-filter-change');
-      cBtn.textContent = prof.changeEnabled ? 'ON' : 'OFF';
-      cBtn.className = prof.changeEnabled
-        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      const chgToggle = document.getElementById('toggle-filter-change');
+      if (chgToggle) {
+        chgToggle.textContent = prof.changeEnabled ? 'ON' : 'OFF';
+        chgToggle.className = prof.changeEnabled
+          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
+          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      }
       document.getElementById('slider-chg-min').value = prof.chgMin;
       document.getElementById('slider-chg-max').value = prof.chgMax;
       document.getElementById('lbl-chg-min').textContent = `${prof.chgMin > 0 ? '+' : ''}${prof.chgMin}%`;
       document.getElementById('lbl-chg-max').textContent = `${prof.chgMax > 0 ? '+' : ''}${prof.chgMax}%`;
-      const cLeftPct = ((prof.chgMin + 25) / 50) * 100;
-      const cRightPct = 100 - (((prof.chgMax + 25) / 50) * 100);
-      const cFill = document.getElementById('track-chg-fill');
-      cFill.style.left = `${cLeftPct}%`;
-      cFill.style.right = `${cRightPct}%`;
-
-      const aboveBtn = document.getElementById('ema-dir-ABOVE');
-      const belowBtn = document.getElementById('ema-dir-BELOW');
-      if (prof.emaDir === 'ABOVE') {
-        aboveBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#089981] text-white cursor-pointer';
-        belowBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-      } else {
-        aboveBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-        belowBtn.className = 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#f23645] text-white cursor-pointer';
+      const trackChg = document.getElementById('track-chg-fill');
+      if (trackChg) {
+        const leftPct = ((prof.chgMin + 25) / 50) * 100;
+        const rightPct = 100 - (((prof.chgMax + 25) / 50) * 100);
+        trackChg.style.left = `${leftPct}%`;
+        trackChg.style.right = `${rightPct}%`;
       }
 
-      const activeEmas = new Set(prof.emaConditions || []);
-      ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'].forEach(k => {
+      ['ABOVE', 'BELOW'].forEach(d => {
+        const btn = document.getElementById(`ema-dir-${d}`);
+        if (!btn) return;
+        const active = prof.emaDir === d;
+        btn.className = active
+          ? (d === 'ABOVE'
+              ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#089981] text-white cursor-pointer'
+              : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#f23645] text-white cursor-pointer')
+          : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
+      });
+
+      const allEmaKeys = ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'];
+      allEmaKeys.forEach(k => {
         const btn = document.getElementById(`ema-btn-${k}`);
         if (!btn) return;
-        const on = activeEmas.has(k);
-        btn.className = on
-          ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer'
+        const isSelected = (prof.emaConditions || []).includes(k);
+        btn.className = isSelected
+          ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#699bff] text-white transition cursor-pointer'
           : 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
       });
 
       const emaSum = document.getElementById('lbl-ema-summary');
-      if (activeEmas.size === 0) {
-        emaSum.textContent = 'Aktif EMA koşulu yok (Çoklu seçim)';
-      } else {
-        emaSum.textContent = `Price ${prof.emaDir} ${Array.from(activeEmas).map(x => x.replace('_', ' EMA')).join(' & ')}`;
+      if (emaSum) {
+        if (!prof.emaConditions || prof.emaConditions.length === 0) {
+          emaSum.textContent = 'Aktif EMA koşulu yok (Çoklu seçim)';
+        } else {
+          const formatted = prof.emaConditions.map(c => c.replace('_', ':')).join(', ');
+          emaSum.textContent = `Price ${prof.emaDir} [${formatted}]`;
+        }
       }
 
-      const aBtn = document.getElementById('toggle-filter-adr');
-      aBtn.textContent = prof.adrEnabled ? 'ON' : 'OFF';
-      aBtn.className = prof.adrEnabled
-        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      const adrToggle = document.getElementById('toggle-filter-adr');
+      if (adrToggle) {
+        adrToggle.textContent = prof.adrEnabled ? 'ON' : 'OFF';
+        adrToggle.className = prof.adrEnabled
+          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
+          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      }
       document.getElementById('slider-adr-min').value = prof.adrMinPct;
       document.getElementById('lbl-adr-min').textContent = `≥ ${Number(prof.adrMinPct).toFixed(1)}%`;
-      document.getElementById('track-adr-fill').style.width = `${((prof.adrMinPct - 0.1) / 9.9) * 100}%`;
+      const trackAdr = document.getElementById('track-adr-fill');
+      if (trackAdr) {
+        const pct = ((Number(prof.adrMinPct) - 0.1) / 9.9) * 100;
+        trackAdr.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+      }
 
       updateBottomStatusBar();
     }
@@ -4924,13 +4962,13 @@
 
     function onPriceSliderChange(bound, rawVal) {
       const prof = getActiveMarketProfile();
-      let v = parseInt(rawVal, 10);
+      let val = Number(rawVal);
       if (bound === 'min') {
-        if (v > prof.priceMaxIdx - 1) v = Math.max(0, prof.priceMaxIdx - 1);
-        prof.priceMinIdx = v;
+        if (val > prof.priceMaxIdx) val = prof.priceMaxIdx;
+        prof.priceMinIdx = val;
       } else {
-        if (v < prof.priceMinIdx + 1) v = Math.min(100, prof.priceMinIdx + 1);
-        prof.priceMaxIdx = v;
+        if (val < prof.priceMinIdx) val = prof.priceMinIdx;
+        prof.priceMaxIdx = val;
       }
       prof.priceEnabled = (prof.priceMinIdx > 0 || prof.priceMaxIdx < 100);
       syncFiltersDrawerUI();
@@ -4940,7 +4978,7 @@
 
     function onVolumeSliderChange(rawVal) {
       const prof = getActiveMarketProfile();
-      prof.volStepIdx = parseInt(rawVal, 10);
+      prof.volStepIdx = Number(rawVal);
       syncFiltersDrawerUI();
       renderScreener();
       persistCurrentUserData();
@@ -4948,13 +4986,13 @@
 
     function onChangeSliderInput(bound, rawVal) {
       const prof = getActiveMarketProfile();
-      let v = parseFloat(rawVal);
+      let val = Number(rawVal);
       if (bound === 'min') {
-        if (v > prof.chgMax - 0.5) v = Math.max(-25, prof.chgMax - 0.5);
-        prof.chgMin = v;
+        if (val > prof.chgMax) val = prof.chgMax;
+        prof.chgMin = val;
       } else {
-        if (v < prof.chgMin + 0.5) v = Math.min(25, prof.chgMin + 0.5);
-        prof.chgMax = v;
+        if (val < prof.chgMin) val = prof.chgMin;
+        prof.chgMax = val;
       }
       prof.changeEnabled = (prof.chgMin > -25 || prof.chgMax < 25);
       syncFiltersDrawerUI();
@@ -4974,8 +5012,11 @@
       const prof = getActiveMarketProfile();
       if (!Array.isArray(prof.emaConditions)) prof.emaConditions = [];
       const idx = prof.emaConditions.indexOf(condKey);
-      if (idx >= 0) prof.emaConditions.splice(idx, 1);
-      else prof.emaConditions.push(condKey);
+      if (idx === -1) {
+        prof.emaConditions.push(condKey);
+      } else {
+        prof.emaConditions.splice(idx, 1);
+      }
       syncFiltersDrawerUI();
       renderScreener();
       persistCurrentUserData();
@@ -4983,7 +5024,7 @@
 
     function onAdrSliderChange(rawVal) {
       const prof = getActiveMarketProfile();
-      prof.adrMinPct = parseFloat(rawVal);
+      prof.adrMinPct = Number(rawVal);
       prof.adrEnabled = true;
       syncFiltersDrawerUI();
       renderScreener();
@@ -4996,151 +5037,21 @@
       syncFiltersDrawerUI();
       renderScreener();
       persistCurrentUserData();
-      showToast(`${state.marketProfiles[key].title} varsayılanlara sıfırlandı.`, 'info');
-    }
-
-    function updateBottomStatusBar() {
-      const el = document.getElementById('status-model-summary');
-      if (!el) return;
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-      const prof = getActiveMarketProfile();
-      const mktName = getScreenerSourceDisplayName();
-      const adrTxt = (prof.enabled && prof.adrEnabled) ? `ADR_V ≥ ${Number(prof.adrMinPct).toFixed(1)}%` : 'ADR_V OFF';
-      el.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${mktName} · ${adrTxt} · ${state.direction}`;
+      showToast(`${state.marketProfiles[key].title} sıfırlandı.`, 'info');
     }
 
     // =========================================================================
-    // 14. SCREENER SOURCE (MARKETS & MY SCREENERS), SYSTEM SLOTS & TABLE RENDER
+    // 14. SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR] PRESET SLOTS
     // =========================================================================
-    function getScreenerSourceDisplayName() {
-      if (state.universe === 'CRYPTO') return 'CRYPTO';
-      if (state.universe === 'TOKEN') return 'TOKENİZE';
-      if (state.universe === 'CFD') return 'FOREX';
-      if (state.universe === 'STOCKS') return 'STOCKS';
-      const scr = state.customScreeners.find(s => s.id === state.universe);
-      return scr ? scr.name : 'CRYPTO';
-    }
-
-    function toggleScreenerSourceMenu(e) {
-      if (e) e.stopPropagation();
-      const menu = document.getElementById('screener-source-menu');
-      const willOpen = menu.classList.contains('hidden');
-      menu.classList.toggle('hidden', !willOpen);
-      if (willOpen) renderScreenerSourceMenu();
-    }
-
-    function renderScreenerSourceMenu() {
-      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach(k => {
-        const chk = document.getElementById(`scr-check-${k}`);
-        if (chk) chk.classList.toggle('hidden', state.universe !== k);
-      });
-
-      const listEl = document.getElementById('custom-screeners-list');
-      if (!state.customScreeners.length) {
-        listEl.innerHTML = `<div class="px-2.5 py-1.5 text-[10px] text-ziks-muted">Özel liste yok</div>`;
-      } else {
-        listEl.innerHTML = state.customScreeners.map(s => `
-          <button type="button" onclick="selectScreenerSource('${s.id}')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
-            <span class="truncate font-semibold">${s.name} <span class="text-[9px] font-mono opacity-75">(${s.symbols.length})</span></span>
-            <span class="${state.universe === s.id ? 'text-[#089981] font-bold' : 'hidden'}">✓</span>
-          </button>
-        `).join('');
-      }
-    }
-
-    function selectScreenerSource(sourceId) {
-      document.getElementById('screener-source-menu').classList.add('hidden');
-      state.universe = sourceId;
-      document.getElementById('active-screener-source-label').textContent = getScreenerSourceDisplayName();
-
-      const customBar = document.getElementById('custom-screener-bar');
-      customBar.classList.toggle('hidden', !sourceId.startsWith('custom_'));
-
-      syncFiltersDrawerUI();
-      persistCurrentUserData();
-      invalidateScreenerMemo();
-      loadActiveUniverse(false);
-    }
-
-    async function createCustomScreener() {
-      document.getElementById('screener-source-menu').classList.add('hidden');
-      const name = await openCustomDialog({
-        title: 'Yeni Özel Screener Oluştur',
-        desc: 'Kripto, hisse ve FX paritelerini tek tabloda birleştirmek için liste adı girin:',
-        withInput: true,
-        initialValue: `My Screener ${state.customScreeners.length + 1}`,
-        confirmText: 'Oluştur'
-      });
-      if (!name) return;
-      const newScr = {
-        id: `custom_${Date.now()}`,
-        name,
-        symbols: ['BTC-USDT', 'NVDA', 'XAUUSD']
-      };
-      state.customScreeners.push(newScr);
-      persistCurrentUserData();
-      selectScreenerSource(newScr.id);
-      showToast(`"${name}" özel screener oluşturuldu.`, 'success');
-    }
-
-    async function handleAddSymbolToCustomScreener(e) {
-      e.preventDefault();
-      const input = document.getElementById('custom-scr-symbol-input');
-      const sym = normalizeTerminalSymbol(input.value);
-      if (!sym) return;
-      input.value = '';
-      const scr = state.customScreeners.find(s => s.id === state.universe);
-      if (!scr) return;
-      if (!scr.symbols.includes(sym)) {
-        scr.symbols.push(sym);
-        persistCurrentUserData();
-      }
-      await addSymbolInternal(sym, null, true);
-      invalidateScreenerMemo();
-      renderScreener();
-    }
-
-    async function renameActiveCustomScreener() {
-      const scr = state.customScreeners.find(s => s.id === state.universe);
-      if (!scr) return;
-      const nextName = await openCustomDialog({
-        title: 'Screener Yeniden Adlandır',
-        desc: 'Yeni liste adını girin:',
-        withInput: true,
-        initialValue: scr.name,
-        confirmText: 'Kaydet'
-      });
-      if (!nextName) return;
-      scr.name = nextName;
-      document.getElementById('active-screener-source-label').textContent = nextName;
-      persistCurrentUserData();
-      updateBottomStatusBar();
-    }
-
-    async function deleteActiveCustomScreener() {
-      const scr = state.customScreeners.find(s => s.id === state.universe);
-      if (!scr) return;
-      const ok = await openCustomDialog({
-        title: 'Özel Screener Sil',
-        desc: `"${scr.name}" listesini silmek istediğinize emin misiniz?`,
-        confirmText: 'Sil',
-        danger: true
-      });
-      if (!ok) return;
-      state.customScreeners = state.customScreeners.filter(s => s.id !== scr.id);
-      persistCurrentUserData();
-      selectScreenerSource('CRYPTO');
-    }
-
-    // SYSTEM SLOTS (1-4) + SAVE + CLEAR
     function syncSystemSlotButtonsUI() {
-      [1, 2, 3, 4].forEach(slot => {
-        const btn = document.getElementById(`sys-slot-${slot}`);
+      [1, 2, 3, 4].forEach(slotNum => {
+        const btn = document.getElementById(`sys-slot-${slotNum}`);
         if (!btn) return;
-        const hasData = !!state.systemSlots[slot];
-        const isActive = state.activeSystemSlot === slot;
+        const hasData = !!state.systemSlots[slotNum];
+        const isActive = state.activeSystemSlot === slotNum;
+
         if (isActive) {
-          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer';
+          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#699bff] text-white transition cursor-pointer';
         } else if (hasData) {
           btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/50 text-[#34d399] hover:text-white transition cursor-pointer';
         } else {
@@ -5150,52 +5061,61 @@
     }
 
     function saveCurrentSystemSlot() {
-      const slot = state.activeSystemSlot || 1;
-      state.activeSystemSlot = slot;
+      const targetSlot = state.activeSystemSlot || [1, 2, 3, 4].find(n => !state.systemSlots[n]) || 1;
       const profKey = getActiveProfileKey();
-      state.systemSlots[slot] = {
-        horizon: state.activeHorizon,
+      state.systemSlots[targetSlot] = {
+        slot: targetSlot,
+        savedAt: Date.now(),
+        universe: state.universe,
+        activeHorizon: state.activeHorizon,
         direction: state.direction,
         preset: state.preset,
         profileKey: profKey,
         profileSnapshot: JSON.parse(JSON.stringify(getActiveMarketProfile()))
       };
+      state.activeSystemSlot = targetSlot;
       syncSystemSlotButtonsUI();
       persistCurrentUserData();
-      showToast(`System Slot ${slot} kaydedildi.`, 'success');
+      showToast(`System Slot [${targetSlot}] kaydedildi (${state.activeHorizon} · ${state.direction} · ${state.preset}).`, 'success');
     }
 
-    function loadSystemSlot(slot) {
-      state.activeSystemSlot = slot;
-      const saved = state.systemSlots[slot];
-      if (!saved) {
+    function loadSystemSlot(slotNum) {
+      state.activeSystemSlot = slotNum;
+      const snap = state.systemSlots[slotNum];
+      if (!snap) {
         syncSystemSlotButtonsUI();
         persistCurrentUserData();
-        showToast(`Slot ${slot} seçildi (Kaydetmek için SAVE'e basın).`, 'info');
+        showToast(`System Slot [${slotNum}] seçildi (Boş — kaydetmek için SAVE'e basın).`, 'info');
         return;
       }
 
-      if (saved.direction) state.direction = saved.direction;
-      if (saved.preset) state.preset = saved.preset;
-      if (saved.profileSnapshot) {
-        const targetKey = getActiveProfileKey();
-        state.marketProfiles[targetKey] = {
-          ...JSON.parse(JSON.stringify(saved.profileSnapshot)),
-          title: DEFAULT_MARKET_PROFILES[targetKey].title
+      if (snap.activeHorizon && state.horizons[snap.activeHorizon]) {
+        state.activeHorizon = snap.activeHorizon;
+      }
+      if (snap.direction) {
+        state.direction = snap.direction;
+      }
+      if (snap.preset) {
+        state.preset = snap.preset;
+      }
+      if (snap.profileSnapshot) {
+        const key = getActiveProfileKey();
+        state.marketProfiles[key] = {
+          ...JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES[key])),
+          ...JSON.parse(JSON.stringify(snap.profileSnapshot)),
+          title: DEFAULT_MARKET_PROFILES[key].title
         };
       }
-      if (saved.horizon && saved.horizon !== state.activeHorizon) {
-        setActiveHorizon(saved.horizon);
-      }
 
+      syncHorizonHeaderUI();
       syncDirectionButtonsUI();
       syncPresetButtonsUI();
-      syncFiltersDrawerUI();
       syncSystemSlotButtonsUI();
+      syncFiltersDrawerUI();
       invalidateScreenerMemo();
       renderScreener();
       persistCurrentUserData();
-      showToast(`System Slot ${slot} yüklendi.`, 'success');
+      showToast(`System Slot [${slotNum}] yüklendi.`, 'success');
     }
 
     function clearActiveSystemSlot() {
@@ -5208,49 +5128,274 @@
       syncPresetButtonsUI();
       syncSystemSlotButtonsUI();
       persistCurrentUserData();
-      showToast('System slot ve filtreler temizlendi.', 'info');
+      showToast('System slotu ve aktif filtreler temizlendi.', 'info');
     }
 
-    function syncDirectionButtonsUI() {
-      const btn = document.getElementById('dir-cycle-btn');
-      const dot = document.getElementById('dir-dot');
-      const lbl = document.getElementById('dir-label');
-      if (!btn || !dot || !lbl) return;
-      lbl.textContent = state.direction;
-      if (state.direction === 'LONG') {
-        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#089981]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#089981] cursor-pointer shrink-0';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
-      } else {
-        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#f23645]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#f23645] cursor-pointer shrink-0';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+    // =========================================================================
+    // 15. SCREENER RENDERING, MULTI-MARKET PROFILES & CUSTOM SCREENERS
+    // =========================================================================
+    function toggleScreenerSourceMenu(e) {
+      if (e) e.stopPropagation();
+      const menu = document.getElementById('screener-source-menu');
+      menu.classList.toggle('hidden');
+      renderScreenerSourceMenu();
+    }
+
+    function renderScreenerSourceMenu() {
+      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach(u => {
+        const chk = document.getElementById(`scr-check-${u}`);
+        if (chk) chk.classList.toggle('hidden', state.universe !== u);
+      });
+
+      const listEl = document.getElementById('custom-screeners-list');
+      if (!state.customScreeners.length) {
+        listEl.innerHTML = `<div class="px-2.5 py-1 text-[10px] text-ziks-muted">Henüz özel screener yok</div>`;
+        return;
       }
-      updateBottomStatusBar();
+
+      listEl.innerHTML = state.customScreeners.map(scr => {
+        const active = state.universe === scr.id;
+        return `
+          <button type="button" onclick="selectScreenerSource('${scr.id}')" class="w-full px-2.5 py-1 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer ${active ? 'text-[#699bff] font-bold' : ''}">
+            <span class="truncate">${scr.name}</span>
+            <span class="text-[9px] font-mono text-ziks-muted">${scr.symbols.length}</span>
+          </button>
+        `;
+      }).join('');
     }
 
-    function toggleDirection() {
-      state.direction = state.direction === 'LONG' ? 'SHORT' : 'LONG';
-      syncDirectionButtonsUI();
+    function selectScreenerSource(sourceId) {
+      state.universe = sourceId;
+      document.getElementById('screener-source-menu').classList.add('hidden');
+
+      const labelMap = { CRYPTO: 'CRYPTO', TOKEN: 'TOKENİZE', CFD: 'FOREX', STOCKS: 'STOCKS' };
+      const customBar = document.getElementById('custom-screener-bar');
+
+      if (sourceId.startsWith('custom_')) {
+        const scr = state.customScreeners.find(s => s.id === sourceId);
+        document.getElementById('active-screener-source-label').textContent = scr ? scr.name : 'CUSTOM';
+        customBar.classList.remove('hidden');
+      } else {
+        document.getElementById('active-screener-source-label').textContent = labelMap[sourceId] || sourceId;
+        customBar.classList.add('hidden');
+      }
+
+      syncFiltersDrawerUI();
+      persistCurrentUserData();
+      loadActiveUniverse(false);
+    }
+
+    async function createCustomScreener() {
+      document.getElementById('screener-source-menu').classList.add('hidden');
+      const name = await openCustomDialog({
+        title: 'Yeni Özel Screener Oluştur',
+        desc: 'Kripto, hisse ve döviz paritelerini birlikte tarayacağınız screener adını girin:',
+        withInput: true,
+        initialValue: `My Screener ${state.customScreeners.length + 1}`,
+        confirmText: 'Oluştur'
+      });
+      if (!name) return;
+
+      const id = `custom_${Date.now()}`;
+      state.customScreeners.push({
+        id,
+        name,
+        symbols: ['BTC-USDT', 'ETH-USDT', 'NVDA', 'XAUUSD']
+      });
+      persistCurrentUserData();
+      selectScreenerSource(id);
+      showToast(`"${name}" oluşturuldu.`, 'success');
+    }
+
+    async function renameActiveCustomScreener() {
+      const scr = state.customScreeners.find(s => s.id === state.universe);
+      if (!scr) return;
+      const newName = await openCustomDialog({
+        title: 'Screener Yeniden Adlandır',
+        desc: 'Yeni screener adını girin:',
+        withInput: true,
+        initialValue: scr.name,
+        confirmText: 'Kaydet'
+      });
+      if (!newName) return;
+      scr.name = newName;
+      document.getElementById('active-screener-source-label').textContent = newName;
+      persistCurrentUserData();
+      showToast('Screener adı güncellendi.', 'success');
+    }
+
+    async function deleteActiveCustomScreener() {
+      const scr = state.customScreeners.find(s => s.id === state.universe);
+      if (!scr) return;
+      const ok = await openCustomDialog({
+        title: 'Özel Screener Silinsin mi?',
+        desc: `"${scr.name}" kalıcı olarak silinecek.`,
+        confirmText: 'Sil',
+        danger: true
+      });
+      if (!ok) return;
+      state.customScreeners = state.customScreeners.filter(s => s.id !== scr.id);
+      persistCurrentUserData();
+      selectScreenerSource('CRYPTO');
+      showToast('Özel screener silindi.', 'info');
+    }
+
+    async function handleAddSymbolToCustomScreener(e) {
+      e.preventDefault();
+      const input = document.getElementById('custom-scr-symbol-input');
+      const raw = input.value.trim().toUpperCase();
+      if (!raw) return;
+      input.value = '';
+      const sym = normalizeTerminalSymbol(raw);
+      const scr = state.customScreeners.find(s => s.id === state.universe);
+      if (!scr) return;
+      if (!scr.symbols.includes(sym)) {
+        scr.symbols.push(sym);
+        persistCurrentUserData();
+      }
+      await addSymbolInternal(sym, null, true);
       invalidateScreenerMemo();
       renderScreener();
-      persistCurrentUserData();
     }
 
-    function syncPresetButtonsUI() {
-      ['ALL', 'S01', 'S02', 'S03', 'S04'].forEach(p => {
-        const btn = document.getElementById(`preset-${p}`);
-        if (!btn) return;
-        const active = state.preset === p;
-        btn.className = active
-          ? 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer'
-          : 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white hover:bg-ziks-hover cursor-pointer';
+    function applyFiltersAndSort(rawList) {
+      const evaluated = rawList.map(evaluateAssetMemoized);
+      const prof = getActiveMarketProfile();
+      const isLong = state.direction === 'LONG';
+
+      const minPrice = sliderIdxToPrice(prof.priceMinIdx);
+      const maxPrice = sliderIdxToPrice(prof.priceMaxIdx);
+      const volStep = VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0];
+
+      const filtered = evaluated.filter(r => {
+        if (prof.enabled) {
+          if (prof.priceEnabled) {
+            if (r.lastPrice < minPrice || r.lastPrice > maxPrice) return false;
+          }
+
+          if (volStep.minM > 0) {
+            const volM = r.avg7dVolM !== undefined ? r.avg7dVolM : ((wsEngine.vol24hMap.get(r.symbol) || 0) / 1e6);
+            if (volM < volStep.minM) return false;
+          }
+
+          if (prof.changeEnabled) {
+            const chgVal = r.f3NetPct;
+            if (chgVal < prof.chgMin || chgVal > prof.chgMax) return false;
+          }
+
+          if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0 && !r._preliminary) {
+            const isAbove = prof.emaDir === 'ABOVE';
+            for (const cond of prof.emaConditions) {
+              const emaKey = `ema${cond.split('_')[1]}_${cond.split('_')[0]}`;
+              const emaVal = r[emaKey];
+              if (emaVal && emaVal > 0) {
+                if (isAbove && !(r.lastPrice > emaVal)) return false;
+                if (!isAbove && !(r.lastPrice < emaVal)) return false;
+              }
+            }
+          }
+
+          if (prof.adrEnabled) {
+            if (r.adrVPct < Number(prof.adrMinPct)) return false;
+          }
+        }
+
+        if (state.preset === 'S01' && !r.s01Pass) return false;
+        if (state.preset === 'S02' && !r.s02Pass) return false;
+        if (state.preset === 'S03' && !r.s03Pass) return false;
+        if (state.preset === 'S04' && !r.s04Pass) return false;
+
+        if (state.preset === 'ALL') {
+          if (isLong && r.f1AdrMult < -3.0 && r.f2AdrMult < -2.0) return false;
+          if (!isLong && r.f1AdrMult > 3.0 && r.f2AdrMult > 2.0) return false;
+        }
+
+        return true;
       });
+
+      filtered.sort((a, b) => {
+        const av = a[state.sortCol] ?? 0;
+        const bv = b[state.sortCol] ?? 0;
+        return state.sortDir === 'desc' ? bv - av : av - bv;
+      });
+
+      return filtered;
     }
 
-    function selectPreset(presetId) {
-      state.preset = presetId;
-      syncPresetButtonsUI();
-      renderScreener();
-      persistCurrentUserData();
+    function renderScreener() {
+      const tbody = document.getElementById('screener-tbody');
+      if (!tbody) return;
+
+      let rawList = [];
+      if (state.universe.startsWith('custom_')) {
+        const scr = state.customScreeners.find(s => s.id === state.universe);
+        if (scr) {
+          rawList = scr.symbols.map(sym => findSymbolInAnyCache(sym)).filter(Boolean);
+        }
+      } else if (state.universe === 'CFD' || state.universe === 'STOCKS') {
+        rawList = (state.cache[state.universe] || []).map(buildDynamicBarsForAsset).filter(Boolean);
+      } else {
+        rawList = state.cache[state.universe] || [];
+      }
+
+      const rows = applyFiltersAndSort(rawList);
+      document.getElementById('screener-row-count').textContent = `${rows.length}`;
+
+      if (!rows.length) {
+        tbody.innerHTML = `<tr><td colspan="4" class="py-8 text-center text-[11px] text-ziks-muted px-3">Aktif E-V-C / ADR_V filtresine uyan parite bulunamadı.</td></tr>`;
+        return;
+      }
+
+      // Kesme (.slice) olmadan tüm pariteler eksiksiz listelenir
+      tbody.innerHTML = rows.map(r => {
+        const isSelected = state.selectedSymbol === r.symbol;
+        const isStarred = isSymbolInActiveWatchlist(r.symbol);
+        const rowBg = isSelected ? 'bg-[#2962ff]/15' : 'hover:bg-ziks-hover';
+
+        const badges = [];
+        if (r.s01Pass) badges.push(`<span class="px-1 rounded-[2px] bg-[#089981]/20 text-[#34d399] font-mono text-[8px] font-bold">S01</span>`);
+        if (r.s02Pass) badges.push(`<span class="px-1 rounded-[2px] bg-[#2962ff]/20 text-[#699bff] font-mono text-[8px] font-bold">S02</span>`);
+        if (r.s03Pass) badges.push(`<span class="px-1 rounded-[2px] bg-amber-500/20 text-amber-300 font-mono text-[8px] font-bold">S03</span>`);
+        if (r.s04Pass) badges.push(`<span class="px-1 rounded-[2px] bg-purple-500/20 text-purple-300 font-mono text-[8px] font-bold">S04</span>`);
+
+        return `
+          <tr data-symbol="${r.symbol}" onclick="selectSymbol('${r.symbol}')" class="${rowBg} cursor-pointer transition-colors group">
+            <td class="py-1.5 px-2 sticky left-0 ${isSelected ? 'bg-[#141d33]' : 'bg-ziks-panel group-hover:bg-ziks-hover'} z-10">
+              <div class="flex items-center gap-1 min-w-0">
+                <button type="button" onclick="event.stopPropagation(); toggleProWatchlistSymbol('${r.symbol}')" class="text-[11px] leading-none ${isStarred ? 'text-amber-400' : 'text-ziks-muted/40 hover:text-amber-300'} cursor-pointer shrink-0">★</button>
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-1">
+                    <span class="font-mono font-bold text-[11px] text-white truncate">${r.displaySymbol}</span>
+                    ${badges.slice(0, 1).join('')}
+                  </div>
+                  <div class="cell-adr-v text-[9px] font-mono text-ziks-muted truncate">ADR_V ${r.adrVPct.toFixed(1)}%</div>
+                </div>
+              </div>
+            </td>
+            <td class="cell-f1 py-1.5 px-1.5 text-right font-mono text-[10px]">
+              ${formatSignedPctCell(r.f1NetPct, r.f1AdrMult)}
+            </td>
+            <td class="cell-f2 py-1.5 px-1.5 text-right font-mono text-[10px]">
+              ${formatSignedPctCell(r.f2NetPct, r.f2AdrMult)}
+            </td>
+            <td class="cell-f3 py-1.5 px-1.5 text-right font-mono text-[10px]">
+              ${formatSignedPctCell(r.f3NetPct, r.f3AdrMult)}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function highlightSelectedScreenerRow(sym) {
+      document.querySelectorAll('#screener-tbody tr[data-symbol]').forEach(tr => {
+        const match = tr.dataset.symbol === sym;
+        tr.classList.toggle('bg-[#2962ff]/15', match);
+        const firstTd = tr.querySelector('td');
+        if (firstTd) {
+          firstTd.classList.toggle('bg-[#141d33]', match);
+          firstTd.classList.toggle('bg-ziks-panel', !match);
+        }
+      });
     }
 
     function toggleSort(col) {
@@ -5262,123 +5407,114 @@
       }
       ['compositeAdrScore', 'f1AdrMult', 'f2AdrMult', 'f3AdrMult'].forEach(c => {
         const el = document.getElementById(`sort-arrow-${c}`);
-        if (el) el.textContent = c === state.sortCol ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
+        if (el) el.textContent = state.sortCol === c ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
       });
       renderScreener();
     }
 
-    function highlightSelectedScreenerRow(sym) {
-      document.querySelectorAll('#screener-tbody tr[data-symbol]').forEach(tr => {
-        const isSel = tr.dataset.symbol === sym;
-        tr.classList.toggle('bg-[#2962ff]/15', isSel);
+    function toggleDirection() {
+      state.direction = state.direction === 'LONG' ? 'SHORT' : 'LONG';
+      syncDirectionButtonsUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function syncDirectionButtonsUI() {
+      const isLong = state.direction === 'LONG';
+      const btn = document.getElementById('dir-cycle-btn');
+      const dot = document.getElementById('dir-dot');
+      const lbl = document.getElementById('dir-label');
+      if (!btn || !dot || !lbl) return;
+
+      lbl.textContent = state.direction;
+      if (isLong) {
+        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#089981]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#089981] cursor-pointer shrink-0';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
+      } else {
+        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#f23645]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#f23645] cursor-pointer shrink-0';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+      }
+      updateBottomStatusBar();
+    }
+
+    function selectPreset(p) {
+      state.preset = p;
+      syncPresetButtonsUI();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function syncPresetButtonsUI() {
+      ['ALL', 'S01', 'S02', 'S03', 'S04'].forEach(k => {
+        const el = document.getElementById(`preset-${k}`);
+        if (!el) return;
+        const active = state.preset === k;
+        el.className = active
+          ? 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer'
+          : 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white hover:bg-ziks-hover cursor-pointer';
       });
     }
 
-    function getUniverseAssetsForScreener() {
-      if (state.universe.startsWith('custom_')) {
-        const scr = state.customScreeners.find(s => s.id === state.universe);
-        if (!scr) return [];
-        return scr.symbols.map(sym => findSymbolInAnyCache(sym)).filter(Boolean);
-      }
-      const rawList = state.cache[state.universe] || [];
-      if (state.universe === 'CFD' || state.universe === 'STOCKS') {
-        return rawList.map(buildDynamicBarsForAsset);
-      }
-      return rawList;
+    function bindEvcHoverTooltips() {
+      const tipEl = document.getElementById('evc-hover-tooltip');
+      const definitions = {
+        S01: `<div class="font-mono font-bold text-[#34d399] mb-1">S01 · TAM HİZALAMA (E-V-C)</div><div class="text-ziks-text">C (&gt;1.5× ADR_C), V (&gt;1.0× ADR_V) ve E (&gt;0.6× ADR_E) yönleri tam hizalı; fiyat tüm EMA 5/10/20/50 üzerinde güçlü trendde.</div>`,
+        S02: `<div class="font-mono font-bold text-[#699bff] mb-1">S02 · DARALMA / SIKIŞMA (VCP)</div><div class="text-ziks-text">C &amp; V ana trendi aktifken E periyodunda aralık daralmış (&lt;2.2× ADR_E) ve EMA 5/10/20 birbirine sıkışmış (Kırılım adayı).</div>`,
+        S03: `<div class="font-mono font-bold text-amber-300 mb-1">S03 · HACİMLİ KIRILIM</div><div class="text-ziks-text">C &amp; V trend onaylıyken E periyodunda son 9 mumda &gt;1.4× ADR_E taze ve verimli (Efficiency &gt;0.50) kırılım gerçekleşmiş.</div>`,
+        S04: `<div class="font-mono font-bold text-purple-300 mb-1">S04 · TREND İÇİ GERİ ÇEKİLME</div><div class="text-ziks-text">C &amp; V güçlü yükseliş/düşüş trendindeyken E periyodunda EMA 20 desteğine sağlıklı geri çekilme (Pullback) bölgesinde.</div>`
+      };
+
+      document.querySelectorAll('[data-evc-tip]').forEach(btn => {
+        btn.addEventListener('mouseenter', (e) => {
+          const code = btn.dataset.evcTip;
+          if (!definitions[code]) return;
+          tipEl.innerHTML = definitions[code];
+          tipEl.classList.remove('hidden');
+          const rect = btn.getBoundingClientRect();
+          tipEl.style.left = `${Math.min(window.innerWidth - 310, Math.max(8, rect.left))}px`;
+          tipEl.style.top = `${rect.bottom + 6}px`;
+        });
+        btn.addEventListener('mouseleave', () => {
+          tipEl.classList.add('hidden');
+        });
+      });
     }
 
-    function renderScreener() {
-      const tbody = document.getElementById('screener-tbody');
-      const countEl = document.getElementById('screener-row-count');
-      const scrollContainer = document.getElementById('screener-table-scroll');
-      const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
-
-      document.getElementById('active-screener-source-label').textContent = getScreenerSourceDisplayName();
-      document.getElementById('custom-screener-bar').classList.toggle('hidden', !state.universe.startsWith('custom_'));
-
-      const assets = getUniverseAssetsForScreener();
-      const filtered = applyFiltersAndSort(assets);
-
-      countEl.textContent = String(filtered.length);
-
-      if (!filtered.length) {
-        tbody.innerHTML = `<tr><td colspan="4" class="py-6 px-3 text-center text-[11px] text-ziks-muted">Eşleşen parite yok. Alt çubuktan <span class="text-white font-mono">FILTERS</span> eşiğini düşürebilirsiniz.</td></tr>`;
-        return;
-      }
-
-      const wlSymbolSet = new Set(getActiveProWatchlist().items.filter(i => i.type === 'symbol').map(i => i.symbol));
-
-      tbody.innerHTML = filtered.map(a => {
-        const isSelected = a.symbol === state.selectedSymbol;
-        const inWl = wlSymbolSet.has(a.symbol);
-        const cleanSym = a.symbol.replace('-USDT', '');
-        const prelimDot = a.isPreliminary ? `<span class="inline-block w-1 h-1 rounded-full bg-amber-400/70 ml-1" title="Mum verileri kuyrukta yükleniyor"></span>` : '';
-
-        return `
-          <tr data-symbol="${a.symbol}" onclick="selectSymbol('${a.symbol}')" class="group hover:bg-ziks-hover/90 transition-colors cursor-pointer ${isSelected ? 'bg-[#2962ff]/15' : ''}">
-            <td class="py-1 px-2 sticky left-0 bg-ziks-panel group-hover:bg-ziks-hover z-10 border-r border-ziks-border/30">
-              <div class="flex items-center justify-between gap-1">
-                <span class="font-mono font-bold text-[11px] text-white truncate">${cleanSym}${prelimDot}</span>
-                <button
-                  type="button"
-                  onclick="event.stopPropagation(); toggleSymbolInActiveProWatchlist('${a.symbol}')"
-                  title="${inWl ? 'Watchlist\'ten Çıkar' : 'Watchlist\'e Ekle'}"
-                  class="opacity-0 group-hover:opacity-100 ${inWl ? 'opacity-100 text-amber-400' : 'text-ziks-muted hover:text-white'} text-[11px] font-bold px-0.5 cursor-pointer"
-                >${inWl ? '★' : '+'}</button>
-              </div>
-              <div class="cell-adr-v font-mono text-[9px] text-ziks-muted leading-tight">ADR_V ${a.adrVPct.toFixed(1)}%</div>
-            </td>
-            <td class="cell-f1 py-1 px-1.5 text-right font-mono">${formatSignedPctCell(a.f1NetPct, a.f1AdrMult)}</td>
-            <td class="cell-f2 py-1 px-1.5 text-right font-mono">${formatSignedPctCell(a.f2NetPct, a.f2AdrMult)}</td>
-            <td class="cell-f3 py-1 px-1.5 text-right font-mono">${formatSignedPctCell(a.f3NetPct, a.f3AdrMult)}</td>
-          </tr>
-        `;
-      }).join('');
-
-      if (scrollContainer && prevScrollTop > 0) {
-        scrollContainer.scrollTop = prevScrollTop;
-      }
-    }
-
+    // =========================================================================
+    // 16. SELECT SYMBOL (ZERO REMOUNT, 150MS DEBOUNCE, PERSISTENT INSTANCES)
+    // =========================================================================
     function selectSymbol(symbol) {
-      const sym = normalizeTerminalSymbol(symbol);
-      const isSameSymbol = state.selectedSymbol === sym;
-      state.selectedSymbol = sym;
-      updateGlobalAssetTypeHint(sym);
+      const cleanSym = normalizeTerminalSymbol(symbol);
+      state.selectedSymbol = cleanSym;
+      updateGlobalAssetTypeHint(cleanSym);
 
-      if (state.syncSymbol || state.chartLayout === 'single') {
-        state.chartPanes.forEach(p => { p.symbol = sym; });
+      if (state.syncSymbol) {
+        state.chartPanes.forEach(p => { p.symbol = cleanSym; });
       } else {
         const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-        activePane.symbol = sym;
+        activePane.symbol = cleanSym;
       }
 
-      if (state.chartLayout !== 'single' && state.horizonSync) {
-        syncChartPanesStateFromHorizon(false);
-      }
-
-      // Üst bar ve başlık etiketlerini 0ms gecikmeyle anında güncelle
       updateAllPaneHeadersDOM();
+      syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: false });
       updateTopHeaderSymbolInfo();
-      highlightSelectedScreenerRow(sym);
-      highlightSelectedWatchlistRow(sym);
+      highlightSelectedWatchlistRow(cleanSym);
+      highlightSelectedScreenerRow(cleanSym);
       persistCurrentUserData();
 
       if (wsEngine.enabled) syncOkxSelectedCandleSubscriptions();
 
-      // Mevcut açık grafik instance'larına 160ms debounced setSymbol() gönder (remount YOK)
-      if (!isSameSymbol) {
-        syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: false });
-      }
-
       if (window.innerWidth < 1024) {
-        switchMobileTab('chart');
+        setMobileActiveTab('chart');
       }
     }
 
     // =========================================================================
-    // 15. PRO WATCHLIST SYSTEM (SECTIONS, SLIDE-OUT (+), TV .TXT IMPORT/EXPORT)
+    // 17. PRO WATCHLIST ENGINE (SECTIONS, DRAG-REORDER, .TXT IMPORT/EXPORT)
     // =========================================================================
+    let wlDraggedIndex = null;
+
     function getActiveProWatchlist() {
       let wl = state.proWatchlists.find(w => w.id === state.activeProWatchlistId);
       if (!wl) {
@@ -5390,149 +5526,34 @@
 
     function syncLegacyWatchlistMirror() {
       const wl = getActiveProWatchlist();
-      if (!wl) return;
-      state.watchlist = wl.items
-        .filter(it => it.type === 'symbol')
-        .map(it => ({ symbol: it.symbol }));
-    }
-
-    function getAllSearchableInstruments() {
-      const map = new Map();
-      const add = (symbol, name, market) => {
-        if (!map.has(symbol)) map.set(symbol, { symbol, name, market });
-      };
-
-      (state.okxTickers || []).forEach(t => {
-        const isTok = isTokenizedBase(t.base);
-        add(t.symbol, isTok ? `${t.base} Tokenized Equity` : `${t.base} / USDT Spot`, isTok ? 'TOKEN' : 'CRYPTO');
-      });
-      (state.cache.CRYPTO || []).forEach(a => add(a.symbol, `${a.base} / USDT Spot`, 'CRYPTO'));
-      (state.cache.TOKEN || []).forEach(a => add(a.symbol, `${a.base} Tokenized`, 'TOKEN'));
-
-      CFD_CATALOG.forEach(c => add(c.symbol, c.name, 'FOREX'));
-      US_STOCKS_CATALOG.forEach(s => add(s, `${s} US Equity`, 'STOCKS'));
-      US_STOCK_SET.forEach(s => add(s, `${s} US Equity`, 'STOCKS'));
-      Object.keys(TOKENIZED_CATALOG).forEach(k => add(`${k}-USDT`, `${k} Tokenized`, 'TOKEN'));
-
-      return Array.from(map.values());
-    }
-
-    function renderProWatchlistUI() {
-      const wl = getActiveProWatchlist();
-      if (!wl) return;
-
-      syncLegacyWatchlistMirror();
-      document.getElementById('active-watchlist-title').textContent = wl.name;
-
-      const symbolCount = wl.items.filter(i => i.type === 'symbol').length;
-      document.getElementById('watchlist-item-count').textContent = String(symbolCount);
-
-      const savedListContainer = document.getElementById('watchlist-saved-lists');
-      savedListContainer.innerHTML = state.proWatchlists.map(list => `
-        <button type="button" data-select-wl="${list.id}" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between transition cursor-pointer ${list.id === wl.id ? 'bg-ziks-bg font-bold text-white' : 'text-ziks-text'}">
-          <span class="truncate">${list.name}</span>
-          <span class="text-[9px] font-mono opacity-75">${list.items.filter(x => x.type === 'symbol').length}</span>
-        </button>
-      `).join('');
-
-      const container = document.getElementById('watchlist-items-container');
-      if (!wl.items.length) {
-        container.innerHTML = `<div class="p-4 text-center text-[11px] text-ziks-muted">Liste boş. Sağ üstteki <span class="text-white font-bold">+</span> ikonu ile sembol ekleyin.</div>`;
+      if (!wl) {
+        state.watchlist = [];
         return;
       }
-
-      let isCollapsed = false;
-      const rowsHtml = [];
-
-      wl.items.forEach((item, idx) => {
-        if (item.type === 'section') {
-          isCollapsed = !!item.collapsed;
-          rowsHtml.push(`
-            <div data-wl-section-id="${item.id}" class="group px-2 py-1 bg-ziks-bg/95 hover:bg-ziks-hover flex items-center justify-between cursor-pointer select-none">
-              <div class="flex items-center gap-1 min-w-0">
-                <span class="text-[9px] text-ziks-muted transition-transform ${isCollapsed ? '-rotate-90' : ''}">▼</span>
-                <span class="text-[10px] font-bold uppercase tracking-wider text-amber-300/90 truncate">${item.title}</span>
-              </div>
-              <button type="button" data-del-wl-idx="${idx}" title="Bölümü Kaldır" class="opacity-0 group-hover:opacity-100 text-[10px] text-ziks-muted hover:text-[#f23645] px-1 cursor-pointer">✕</button>
-            </div>
-          `);
-          return;
-        }
-
-        if (isCollapsed) return;
-
-        const sym = item.symbol;
-        const isSel = sym === state.selectedSymbol;
-        const lastPx = wsEngine.lastPrices.get(sym);
-        const open24 = wsEngine.open24hMap.get(sym);
-        const vol24 = wsEngine.vol24hMap.get(sym);
-
-        let chgHtml = `<span class="text-ziks-muted">—</span>`;
-        if (lastPx && open24 && open24 > 0) {
-          const chg = ((lastPx - open24) / open24) * 100;
-          const up = chg >= 0;
-          chgHtml = `<span class="${up ? 'text-[#089981]' : 'text-[#f23645]'} font-semibold">${up ? '+' : ''}${chg.toFixed(1)}%</span>`;
-        }
-
-        const displaySym = sym.replace('-USDT', '');
-
-        rowsHtml.push(`
-          <div data-wl-symbol="${sym}" onclick="selectSymbol('${sym}')" class="group grid grid-cols-12 items-center px-2 py-1 hover:bg-ziks-hover transition-colors cursor-pointer text-[11px] tabular-nums ${isSel ? 'bg-[#2962ff]/15 border-l-2 border-l-[#2962ff]' : ''}">
-            <div class="col-span-5 flex items-center gap-1 min-w-0">
-              <span class="font-mono font-bold text-white truncate">${displaySym}</span>
-            </div>
-            <div class="col-span-3 text-right font-mono text-ziks-text truncate wl-cell-last">${lastPx ? formatPrice(lastPx) : '—'}</div>
-            <div class="col-span-2 text-right font-mono text-[10px] wl-cell-chg">${chgHtml}</div>
-            <div class="col-span-2 text-right font-mono text-[10px] text-ziks-muted flex items-center justify-end gap-0.5">
-              <span class="wl-cell-vol group-hover:hidden">${vol24 ? formatCompactVol(vol24) : '—'}</span>
-              <button type="button" data-del-wl-idx="${idx}" onclick="event.stopPropagation()" title="Sil" class="hidden group-hover:inline-block text-[#f23645] font-bold px-1 cursor-pointer">✕</button>
-            </div>
-          </div>
-        `);
-      });
-
-      container.innerHTML = rowsHtml.join('');
+      state.watchlist = wl.items
+        .filter(it => it.type === 'symbol')
+        .map(it => ({ symbol: it.symbol, addedAt: Date.now() }));
     }
 
-    function updateWatchlistRowLive(sym, lastPx, open24, vol24) {
-      wsEngine.lastPrices.set(sym, lastPx);
-      if (!isNaN(open24) && open24 > 0) wsEngine.open24hMap.set(sym, open24);
-      if (!isNaN(vol24) && vol24 > 0) wsEngine.vol24hMap.set(sym, vol24);
-
-      const row = document.querySelector(`#watchlist-items-container [data-wl-symbol="${sym}"]`);
-      if (!row) return;
-      const lastEl = row.querySelector('.wl-cell-last');
-      const chgEl = row.querySelector('.wl-cell-chg');
-      const volEl = row.querySelector('.wl-cell-vol');
-      if (lastEl) lastEl.textContent = formatPrice(lastPx);
-      if (chgEl && open24 && open24 > 0) {
-        const chg = ((lastPx - open24) / open24) * 100;
-        const up = chg >= 0;
-        chgEl.innerHTML = `<span class="${up ? 'text-[#089981]' : 'text-[#f23645]'} font-semibold">${up ? '+' : ''}${chg.toFixed(1)}%</span>`;
-      }
-      if (volEl && vol24) volEl.textContent = formatCompactVol(vol24);
+    function isSymbolInActiveWatchlist(symbol) {
+      const wl = getActiveProWatchlist();
+      if (!wl) return false;
+      return wl.items.some(it => it.type === 'symbol' && it.symbol === symbol);
     }
 
-    function highlightSelectedWatchlistRow(sym) {
-      document.querySelectorAll('#watchlist-items-container [data-wl-symbol]').forEach(row => {
-        const isSel = row.dataset.wlSymbol === sym;
-        row.classList.toggle('bg-[#2962ff]/15', isSel);
-        row.classList.toggle('border-l-2', isSel);
-        row.classList.toggle('border-l-[#2962ff]', isSel);
-      });
-    }
-
-    function toggleSymbolInActiveProWatchlist(sym) {
+    function toggleProWatchlistSymbol(symbol) {
+      const cleanSym = normalizeTerminalSymbol(symbol);
       const wl = getActiveProWatchlist();
       if (!wl) return;
-      const existingIdx = wl.items.findIndex(i => i.type === 'symbol' && i.symbol === sym);
-      if (existingIdx >= 0) {
+      const existingIdx = wl.items.findIndex(it => it.type === 'symbol' && it.symbol === cleanSym);
+      if (existingIdx !== -1) {
         wl.items.splice(existingIdx, 1);
-        showToast(`${sym} Watchlist'ten çıkarıldı.`, 'info');
+        showToast(`${cleanSym} izleme listesinden çıkarıldı`, 'info');
       } else {
-        wl.items.push({ type: 'symbol', symbol: sym });
-        showToast(`${sym} Watchlist'e eklendi.`, 'success');
+        wl.items.push({ type: 'symbol', symbol: cleanSym });
+        showToast(`${cleanSym} izleme listesine eklendi`, 'success');
       }
+      syncLegacyWatchlistMirror();
       persistCurrentUserData();
       renderProWatchlistUI();
       renderScreener();
@@ -5542,16 +5563,196 @@
       }
     }
 
+    function addSymbolToActiveWatchlist(symbol, sectionId = '__END__') {
+      const cleanSym = normalizeTerminalSymbol(symbol);
+      const wl = getActiveProWatchlist();
+      if (!wl) return;
+      const already = wl.items.some(it => it.type === 'symbol' && it.symbol === cleanSym);
+      if (already) {
+        showToast(`${cleanSym} zaten bu listede mevcut`, 'warn');
+        return;
+      }
+
+      const newItem = { type: 'symbol', symbol: cleanSym };
+      if (!sectionId || sectionId === '__END__') {
+        wl.items.push(newItem);
+      } else {
+        const secIdx = wl.items.findIndex(it => it.type === 'section' && it.id === sectionId);
+        if (secIdx === -1) {
+          wl.items.push(newItem);
+        } else {
+          let insertIdx = secIdx + 1;
+          while (insertIdx < wl.items.length && wl.items[insertIdx].type !== 'section') {
+            insertIdx++;
+          }
+          wl.items.splice(insertIdx, 0, newItem);
+        }
+      }
+
+      syncLegacyWatchlistMirror();
+      persistCurrentUserData();
+      renderProWatchlistUI();
+      renderScreener();
+      if (wsEngine.enabled) {
+        syncOkxTickerSubscriptions();
+        syncOkxSelectedCandleSubscriptions();
+      }
+      showToast(`${cleanSym} eklendi`, 'success');
+    }
+
+    function updateWatchlistRowLive(symbol, lastPx, open24, vol24) {
+      const row = document.querySelector(`#watchlist-items-container [data-wl-symbol="${symbol}"]`);
+      if (!row) return;
+      const priceEl = row.querySelector('.wl-col-price');
+      const chgEl = row.querySelector('.wl-col-chg');
+      const volEl = row.querySelector('.wl-col-vol');
+
+      if (priceEl && lastPx > 0) {
+        priceEl.textContent = formatPrice(lastPx);
+      }
+      if (chgEl && lastPx > 0 && open24 > 0) {
+        const chg = ((lastPx - open24) / open24) * 100;
+        const isUp = chg >= 0;
+        chgEl.textContent = `${isUp ? '+' : ''}${chg.toFixed(1)}%`;
+        chgEl.className = `wl-col-chg col-span-2 text-right font-mono text-[10px] font-semibold tabular-nums ${isUp ? 'text-[#089981]' : 'text-[#f23645]'}`;
+      }
+      if (volEl && vol24 > 0) {
+        volEl.textContent = formatCompactVol(vol24);
+      }
+    }
+
+    function highlightSelectedWatchlistRow(sym) {
+      document.querySelectorAll('#watchlist-items-container [data-wl-symbol]').forEach(row => {
+        const match = row.dataset.wlSymbol === sym;
+        row.classList.toggle('bg-[#2962ff]/18', match);
+      });
+    }
+
+    function renderProWatchlistUI() {
+      const wl = getActiveProWatchlist();
+      if (!wl) return;
+      syncLegacyWatchlistMirror();
+
+      document.getElementById('active-watchlist-title').textContent = wl.name;
+      const symCount = wl.items.filter(it => it.type === 'symbol').length;
+      document.getElementById('watchlist-item-count').textContent = `${symCount}`;
+
+      const savedListsEl = document.getElementById('watchlist-saved-lists');
+      savedListsEl.innerHTML = state.proWatchlists.map(list => {
+        const active = list.id === wl.id;
+        const count = list.items.filter(it => it.type === 'symbol').length;
+        return `
+          <button type="button" data-select-wl-id="${list.id}" class="w-full px-2.5 py-1 text-left hover:bg-ziks-hover flex items-center justify-between text-[11px] ${active ? 'text-[#699bff] font-bold bg-ziks-bg/60' : 'text-ziks-text'} cursor-pointer">
+            <span class="truncate">${list.name}</span>
+            <span class="text-[9px] font-mono text-ziks-muted">${count}</span>
+          </button>
+        `;
+      }).join('');
+
+      const secSelect = document.getElementById('wl-target-section-select');
+      if (secSelect) {
+        const sections = wl.items.filter(it => it.type === 'section');
+        secSelect.innerHTML = `<option value="__END__">Liste Sonu</option>` +
+          sections.map(s => `<option value="${s.id}">${s.title}</option>`).join('');
+      }
+
+      const container = document.getElementById('watchlist-items-container');
+      if (!wl.items.length) {
+        container.innerHTML = `
+          <div class="p-4 text-center text-[11px] text-ziks-muted space-y-1.5">
+            <p>Bu izleme listesi boş.</p>
+            <button type="button" onclick="openWlSlideoutDrawer()" class="px-2 py-1 rounded-[3px] bg-[#2962ff]/20 text-[#699bff] font-semibold hover:bg-[#2962ff]/30 transition cursor-pointer">
+              + Sembol Ekle
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      let currentSectionCollapsed = false;
+      const htmlParts = [];
+
+      wl.items.forEach((item, idx) => {
+        if (item.type === 'section') {
+          currentSectionCollapsed = !!item.collapsed;
+          htmlParts.push(`
+            <div
+              draggable="true"
+              data-wl-idx="${idx}"
+              data-wl-type="section"
+              data-section-id="${item.id}"
+              class="wl-draggable-row px-2 py-1 bg-ziks-bg/95 hover:bg-ziks-hover flex items-center justify-between gap-1 cursor-pointer group border-y border-[#252d40]"
+            >
+              <div class="flex items-center gap-1 min-w-0 flex-1" data-toggle-section="${item.id}">
+                <span class="text-[9px] text-ziks-muted transition-transform ${currentSectionCollapsed ? '' : 'rotate-90'}">▶</span>
+                <span class="text-[9px] font-bold uppercase tracking-wider text-ziks-muted group-hover:text-white truncate">${item.title}</span>
+              </div>
+              <button
+                type="button"
+                data-remove-wl-idx="${idx}"
+                title="Bölümü Kaldır"
+                class="opacity-0 group-hover:opacity-100 text-[10px] text-ziks-muted hover:text-[#f23645] px-1 transition cursor-pointer"
+              >✕</button>
+            </div>
+          `);
+          return;
+        }
+
+        if (currentSectionCollapsed) return;
+
+        const sym = item.symbol;
+        const disp = sym.endsWith('-USDT') && !isTokenizedBase(sym.replace('-USDT', ''))
+          ? sym.replace('-USDT', '')
+          : sym;
+        const isSelected = state.selectedSymbol === sym;
+        const lastPx = wsEngine.lastPrices.get(sym);
+        const open24 = wsEngine.open24hMap.get(sym);
+        const vol24 = wsEngine.vol24hMap.get(sym);
+
+        let chgStr = '—';
+        let chgClass = 'text-ziks-muted';
+        if (lastPx && open24 && open24 > 0) {
+          const chg = ((lastPx - open24) / open24) * 100;
+          chgStr = `${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`;
+          chgClass = chg >= 0 ? 'text-[#089981]' : 'text-[#f23645]';
+        }
+
+        htmlParts.push(`
+          <div
+            draggable="true"
+            data-wl-idx="${idx}"
+            data-wl-type="symbol"
+            data-wl-symbol="${sym}"
+            class="wl-draggable-row grid grid-cols-12 items-center px-2 py-1 ${isSelected ? 'bg-[#2962ff]/18' : 'hover:bg-ziks-hover'} cursor-pointer transition-colors group"
+          >
+            <div class="col-span-5 flex items-center gap-1 min-w-0">
+              <span class="font-mono font-bold text-[11px] text-white truncate">${disp}</span>
+            </div>
+            <div class="wl-col-price col-span-3 text-right font-mono text-[10px] text-ziks-text tabular-nums truncate">
+              ${lastPx ? formatPrice(lastPx) : '—'}
+            </div>
+            <div class="wl-col-chg col-span-2 text-right font-mono text-[10px] font-semibold tabular-nums ${chgClass}">
+              ${chgStr}
+            </div>
+            <div class="col-span-2 flex items-center justify-end gap-0.5">
+              <span class="wl-col-vol font-mono text-[9px] text-ziks-muted tabular-nums group-hover:hidden">${vol24 ? formatCompactVol(vol24) : '—'}</span>
+              <button
+                type="button"
+                data-remove-wl-idx="${idx}"
+                title="Listeden Çıkar"
+                class="hidden group-hover:inline-block text-[10px] text-ziks-muted hover:text-[#f23645] px-0.5 cursor-pointer"
+              >✕</button>
+            </div>
+          </div>
+        `);
+      });
+
+      container.innerHTML = htmlParts.join('');
+    }
+
     function openWlSlideoutDrawer() {
       const drawer = document.getElementById('wl-slideout-drawer');
       const input = document.getElementById('wl-search-input');
-      const secSelect = document.getElementById('wl-target-section-select');
-      const wl = getActiveProWatchlist();
-
-      const sections = (wl?.items || []).filter(i => i.type === 'section');
-      secSelect.innerHTML = `<option value="__END__">Liste Sonu</option>` +
-        sections.map(s => `<option value="${s.id}">${s.title}</option>`).join('');
-
       drawer.classList.remove('closed');
       drawer.classList.add('open');
       input.value = '';
@@ -5565,49 +5766,65 @@
       drawer.classList.add('closed');
     }
 
+    function getAllSearchableInstruments() {
+      const map = new Map();
+      (state.cache.CRYPTO || []).forEach(a => map.set(a.symbol, { symbol: a.symbol, name: `${a.base} / USDT`, market: 'CRYPTO' }));
+      (state.cache.TOKEN || []).forEach(a => map.set(a.symbol, { symbol: a.symbol, name: `${a.base} Tokenized`, market: 'TOKEN' }));
+      CFD_CATALOG.forEach(c => map.set(c.symbol, { symbol: c.symbol, name: c.name, market: 'FOREX' }));
+      US_STOCKS_CATALOG.forEach(s => map.set(s, { symbol: s, name: `${s} Equity`, market: 'STOCKS' }));
+      return Array.from(map.values());
+    }
+
     function renderWlSlideoutSearchResults(query) {
       const q = query.trim().toLowerCase();
-      const wl = getActiveProWatchlist();
-      const existingSet = new Set((wl?.items || []).filter(i => i.type === 'symbol').map(i => i.symbol));
-      const all = getAllSearchableInstruments();
-      const matches = all.filter(it => !q || it.symbol.toLowerCase().includes(q) || it.name.toLowerCase().includes(q)).slice(0, 45);
+      const resultsEl = document.getElementById('wl-search-results');
+      const allItems = getAllSearchableInstruments();
+      const matches = allItems.filter(it =>
+        !q || it.symbol.toLowerCase().includes(q) || it.name.toLowerCase().includes(q) || it.market.toLowerCase().includes(q)
+      ).slice(0, 45);
 
-      const box = document.getElementById('wl-search-results');
-      if (!matches.length) {
-        box.innerHTML = `<div class="p-3 text-[11px] text-ziks-muted">Eşleşen enstrüman yok.</div>`;
-        return;
+      let html = '';
+      if (q.length >= 2) {
+        const directSym = normalizeTerminalSymbol(q.toUpperCase());
+        if (!matches.some(m => m.symbol === directSym)) {
+          html += `
+            <button type="button" data-quick-add-sym="${directSym}" class="w-full px-2.5 py-1.5 text-left bg-[#2962ff]/10 hover:bg-[#2962ff]/20 flex items-center justify-between text-[11px] cursor-pointer">
+              <div>
+                <div class="font-mono font-bold text-[#699bff]">+ "${directSym}" Ekle</div>
+                <div class="text-[9px] text-ziks-muted">Doğrudan ekle</div>
+              </div>
+              <span class="px-1.5 py-0.5 rounded-[2px] bg-[#2962ff] text-white font-mono text-[9px] font-bold">EKLE</span>
+            </button>
+          `;
+        }
       }
 
-      box.innerHTML = matches.map(m => {
-        const added = existingSet.has(m.symbol);
+      html += matches.map(m => {
+        const added = isSymbolInActiveWatchlist(m.symbol);
         return `
-          <div class="px-2 py-1.5 hover:bg-ziks-hover flex items-center justify-between gap-1 text-[11px]">
-            <div onclick="selectSymbol('${m.symbol}'); closeWlSlideoutDrawer();" class="min-w-0 flex-1 cursor-pointer">
-              <div class="font-mono font-bold text-white truncate">${m.symbol}</div>
-              <div class="text-[9px] text-ziks-muted truncate">${m.name} · ${m.market}</div>
+          <button type="button" data-quick-add-sym="${m.symbol}" class="w-full px-2.5 py-1.5 text-left hover:bg-ziks-hover flex items-center justify-between gap-2 transition cursor-pointer">
+            <div class="min-w-0">
+              <div class="font-mono font-bold text-[11px] text-white truncate">${m.symbol}</div>
+              <div class="text-[9px] text-ziks-muted truncate">${m.name}</div>
             </div>
-            <button
-              type="button"
-              data-wl-add-sym="${m.symbol}"
-              class="px-2 py-0.5 rounded-[2px] font-mono text-[10px] font-bold cursor-pointer ${added ? 'bg-[#089981]/20 text-[#34d399]' : 'bg-[#2962ff] text-white'}"
-            >${added ? '✓' : '+ Ekle'}</button>
-          </div>
+            <span class="px-1.5 py-0.2 rounded-[2px] ${added ? 'bg-[#089981]/20 text-[#34d399]' : 'bg-ziks-bg text-ziks-muted'} font-mono text-[9px] font-bold shrink-0">
+              ${added ? '✓' : '+'}
+            </span>
+          </button>
         `;
       }).join('');
+
+      resultsEl.innerHTML = html || `<div class="p-3 text-center text-[11px] text-ziks-muted">Eşleşen sembol bulunamadı.</div>`;
     }
 
     function exportActiveWatchlistTxt() {
       const wl = getActiveProWatchlist();
       if (!wl) return;
-      const tokens = [];
-      wl.items.forEach(item => {
-        if (item.type === 'section') {
-          tokens.push(`###${item.title}`);
-        } else if (item.type === 'symbol') {
-          tokens.push(formatDmSymbol(item.symbol));
-        }
+      const lines = wl.items.map(it => {
+        if (it.type === 'section') return `###${it.title}`;
+        return formatDmSymbol(it.symbol);
       });
-      const content = tokens.join(',');
+      const content = lines.join('\n');
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -5617,35 +5834,55 @@
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      showToast(`"${wl.name}.txt" indirildi.`, 'success');
+      showToast(`"${wl.name}" dışa aktarıldı (.txt)`, 'success');
     }
 
-    function importTradingViewTxtWatchlist(fileName, rawText) {
-      const parts = rawText.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
+    function parseAndImportWatchlistTxt(fileName, textContent) {
+      const tokens = textContent.split(/[\r\n,]+/).map(t => t.trim()).filter(Boolean);
       const items = [];
-      parts.forEach((tok, idx) => {
+      for (const tok of tokens) {
         if (tok.startsWith('###')) {
-          const title = tok.replace(/^#+/, '').trim() || 'Bölüm';
-          items.push({ type: 'section', id: `sec-imp-${Date.now()}-${idx}`, title, collapsed: false });
+          const title = tok.replace(/^###+/, '').trim();
+          if (title) {
+            items.push({ type: 'section', id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title, collapsed: false });
+          }
         } else {
-          const norm = normalizeTerminalSymbol(tok);
-          if (norm) items.push({ type: 'symbol', symbol: norm });
+          let clean = tok.toUpperCase();
+          if (clean.includes(':')) clean = clean.split(':')[1];
+          clean = clean.replace(/\.P$/, '');
+          clean = normalizeTerminalSymbol(clean);
+          if (clean) items.push({ type: 'symbol', symbol: clean });
         }
-      });
+      }
 
-      const listName = fileName.replace(/\.txt$/i, '') || `Imported ${state.proWatchlists.length + 1}`;
-      const newWl = { id: `wl-${Date.now()}`, name: listName, items };
+      if (!items.length) {
+        showToast('Dosyada geçerli sembol bulunamadı.', 'warn');
+        return;
+      }
+
+      const cleanListName = fileName.replace(/\.txt$/i, '') || `Imported ${state.proWatchlists.length + 1}`;
+      const newWl = { id: `wl-${Date.now()}`, name: cleanListName, items };
       state.proWatchlists.push(newWl);
       state.activeProWatchlistId = newWl.id;
+      syncLegacyWatchlistMirror();
       persistCurrentUserData();
       renderProWatchlistUI();
-      if (wsEngine.enabled) syncOkxTickerSubscriptions();
-      showToast(`"${listName}" (${items.filter(i => i.type === 'symbol').length} sembol) yüklendi.`, 'success');
+      renderScreener();
+      if (wsEngine.enabled) {
+        syncOkxTickerSubscriptions();
+        syncOkxSelectedCandleSubscriptions();
+      }
+      showToast(`"${cleanListName}" yüklendi (${items.filter(i => i.type === 'symbol').length} sembol)`, 'success');
     }
 
     function bindProWatchlistEvents() {
       const trigger = document.getElementById('watchlist-menu-trigger');
       const menu = document.getElementById('watchlist-dropdown-menu');
+      const openSearchBtn = document.getElementById('open-wl-search-btn');
+      const closeSearchBtn = document.getElementById('close-wl-search-btn');
+      const wlSearchInput = document.getElementById('wl-search-input');
+      const wlSearchResults = document.getElementById('wl-search-results');
+      const container = document.getElementById('watchlist-items-container');
       const fileInput = document.getElementById('watchlist-file-input');
 
       trigger.addEventListener('click', (e) => {
@@ -5660,10 +5897,11 @@
       });
 
       menu.addEventListener('click', async (e) => {
-        const selectBtn = e.target.closest('[data-select-wl]');
+        const selectBtn = e.target.closest('[data-select-wl-id]');
         if (selectBtn) {
-          state.activeProWatchlistId = selectBtn.dataset.selectWl;
+          state.activeProWatchlistId = selectBtn.dataset.selectWlId;
           menu.classList.add('hidden');
+          syncLegacyWatchlistMirror();
           persistCurrentUserData();
           renderProWatchlistUI();
           renderScreener();
@@ -5677,76 +5915,85 @@
         const wl = getActiveProWatchlist();
 
         if (action === 'rename' && wl) {
-          const nextName = await openCustomDialog({
-            title: 'Watchlist Yeniden Adlandır',
-            desc: 'Liste için yeni bir isim girin:',
+          const newName = await openCustomDialog({
+            title: 'İzleme Listesini Yeniden Adlandır',
+            desc: 'Liste için yeni bir ad girin:',
             withInput: true,
             initialValue: wl.name,
             confirmText: 'Kaydet'
           });
-          if (nextName) {
-            wl.name = nextName;
+          if (newName) {
+            wl.name = newName;
             persistCurrentUserData();
             renderProWatchlistUI();
+            showToast('Liste adı güncellendi', 'success');
           }
         } else if (action === 'add-section' && wl) {
           const secTitle = await openCustomDialog({
             title: 'Yeni Bölüm (Section) Ekle',
-            desc: 'Bölüm başlığını girin (Örn: A+ SETUPS, BREAKOUTS):',
+            desc: 'Bölüm başlığını girin (Örn: A+, Breakouts, Swing):',
             withInput: true,
-            initialValue: 'A+ SETUPS',
+            initialValue: 'A+ Setups',
             confirmText: 'Bölüm Ekle'
           });
           if (secTitle) {
             wl.items.unshift({ type: 'section', id: `sec-${Date.now()}`, title: secTitle, collapsed: false });
             persistCurrentUserData();
             renderProWatchlistUI();
+            showToast(`"${secTitle}" bölümü eklendi`, 'success');
           }
         } else if (action === 'clear' && wl) {
           const ok = await openCustomDialog({
             title: 'Listeyi Temizle',
-            desc: `"${wl.name}" içindeki tüm sembolleri silmek istediğinize emin misiniz?`,
+            desc: `"${wl.name}" içindeki tüm sembol ve bölümler silinecek. Onaylıyor musunuz?`,
             confirmText: 'Temizle',
             danger: true
           });
           if (ok) {
             wl.items = [];
+            syncLegacyWatchlistMirror();
             persistCurrentUserData();
             renderProWatchlistUI();
             renderScreener();
+            showToast('İzleme listesi temizlendi', 'info');
           }
         } else if (action === 'delete' && wl) {
           if (state.proWatchlists.length <= 1) {
-            showToast('En az 1 Watchlist kalmalıdır.', 'warn');
+            showToast('En az 1 izleme listesi bulunmalıdır.', 'warn');
             return;
           }
           const ok = await openCustomDialog({
-            title: 'Watchlist Sil',
-            desc: `"${wl.name}" listesini kalıcı olarak silmek istiyor musunuz?`,
-            confirmText: 'Sil',
+            title: 'Listeyi Kalıcı Olarak Sil',
+            desc: `"${wl.name}" listesi silinecek. Bu işlem geri alınamaz.`,
+            confirmText: 'Listeyi Sil',
             danger: true
           });
           if (ok) {
             state.proWatchlists = state.proWatchlists.filter(w => w.id !== wl.id);
             state.activeProWatchlistId = state.proWatchlists[0].id;
+            syncLegacyWatchlistMirror();
             persistCurrentUserData();
             renderProWatchlistUI();
             renderScreener();
+            showToast('Liste silindi', 'info');
           }
         } else if (action === 'create') {
-          const newName = await openCustomDialog({
-            title: 'Yeni Watchlist Oluştur',
-            desc: 'Yeni watchlist adını girin:',
+          const listName = await openCustomDialog({
+            title: 'Yeni İzleme Listesi Oluştur',
+            desc: 'Yeni izleme listesinin adını girin:',
             withInput: true,
             initialValue: `Watchlist ${state.proWatchlists.length + 1}`,
             confirmText: 'Oluştur'
           });
-          if (newName) {
-            const newWl = { id: `wl-${Date.now()}`, name: newName, items: [] };
+          if (listName) {
+            const newWl = { id: `wl-${Date.now()}`, name: listName, items: [] };
             state.proWatchlists.push(newWl);
             state.activeProWatchlistId = newWl.id;
+            syncLegacyWatchlistMirror();
             persistCurrentUserData();
             renderProWatchlistUI();
+            renderScreener();
+            showToast(`"${listName}" oluşturuldu`, 'success');
           }
         } else if (action === 'upload') {
           fileInput.value = '';
@@ -5757,52 +6004,55 @@
       });
 
       fileInput.addEventListener('change', (e) => {
-        const file = e.target.files?.[0];
+        const file = e.target.files && e.target.files[0];
         if (!file) return;
         const reader = new FileReader();
-        reader.onload = () => importTradingViewTxtWatchlist(file.name, String(reader.result || ''));
+        reader.onload = () => {
+          parseAndImportWatchlistTxt(file.name, String(reader.result || ''));
+        };
         reader.readAsText(file);
       });
 
-      document.getElementById('open-wl-search-btn').addEventListener('click', openWlSlideoutDrawer);
-      document.getElementById('close-wl-search-btn').addEventListener('click', closeWlSlideoutDrawer);
-      document.getElementById('wl-search-input').addEventListener('input', (e) => renderWlSlideoutSearchResults(e.target.value));
+      openSearchBtn.addEventListener('click', openWlSlideoutDrawer);
+      closeSearchBtn.addEventListener('click', closeWlSlideoutDrawer);
 
-      document.getElementById('wl-search-results').addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-wl-add-sym]');
-        if (!btn) return;
-        const sym = btn.dataset.wlAddSym;
-        const wl = getActiveProWatchlist();
-        if (!wl) return;
-
-        const existingIdx = wl.items.findIndex(i => i.type === 'symbol' && i.symbol === sym);
-        if (existingIdx >= 0) {
-          wl.items.splice(existingIdx, 1);
-        } else {
-          const targetSecId = document.getElementById('wl-target-section-select').value;
-          if (targetSecId && targetSecId !== '__END__') {
-            const secIdx = wl.items.findIndex(i => i.type === 'section' && i.id === targetSecId);
-            if (secIdx >= 0) wl.items.splice(secIdx + 1, 0, { type: 'symbol', symbol: sym });
-            else wl.items.push({ type: 'symbol', symbol: sym });
-          } else {
-            wl.items.push({ type: 'symbol', symbol: sym });
-          }
-        }
-        persistCurrentUserData();
-        renderProWatchlistUI();
-        renderScreener();
-        renderWlSlideoutSearchResults(document.getElementById('wl-search-input').value);
-        if (wsEngine.enabled) syncOkxTickerSubscriptions();
+      wlSearchInput.addEventListener('input', (e) => {
+        renderWlSlideoutSearchResults(e.target.value);
       });
 
-      document.getElementById('watchlist-items-container').addEventListener('click', (e) => {
-        const delBtn = e.target.closest('[data-del-wl-idx]');
-        if (delBtn) {
+      wlSearchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const val = wlSearchInput.value.trim().toUpperCase();
+          if (val) {
+            const targetSec = document.getElementById('wl-target-section-select').value;
+            addSymbolToActiveWatchlist(normalizeTerminalSymbol(val), targetSec);
+            wlSearchInput.value = '';
+            renderWlSlideoutSearchResults('');
+          }
+        } else if (e.key === 'Escape') {
+          closeWlSlideoutDrawer();
+        }
+      });
+
+      wlSearchResults.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-quick-add-sym]');
+        if (!btn) return;
+        const sym = btn.dataset.quickAddSym;
+        const targetSec = document.getElementById('wl-target-section-select').value;
+        addSymbolToActiveWatchlist(sym, targetSec);
+        renderWlSlideoutSearchResults(wlSearchInput.value);
+      });
+
+      container.addEventListener('click', (e) => {
+        const rmBtn = e.target.closest('[data-remove-wl-idx]');
+        if (rmBtn) {
           e.stopPropagation();
-          const idx = parseInt(delBtn.dataset.delWlIdx, 10);
+          const idx = Number(rmBtn.dataset.removeWlIdx);
           const wl = getActiveProWatchlist();
           if (wl && !isNaN(idx)) {
             wl.items.splice(idx, 1);
+            syncLegacyWatchlistMirror();
             persistCurrentUserData();
             renderProWatchlistUI();
             renderScreener();
@@ -5810,76 +6060,216 @@
           return;
         }
 
-        const secRow = e.target.closest('[data-wl-section-id]');
-        if (secRow) {
-          const secId = secRow.dataset.wlSectionId;
+        const secToggle = e.target.closest('[data-toggle-section]');
+        if (secToggle) {
+          const secId = secToggle.dataset.toggleSection;
           const wl = getActiveProWatchlist();
-          const secItem = wl?.items.find(i => i.type === 'section' && i.id === secId);
-          if (secItem) {
-            secItem.collapsed = !secItem.collapsed;
+          const sec = wl?.items.find(it => it.type === 'section' && it.id === secId);
+          if (sec) {
+            sec.collapsed = !sec.collapsed;
             persistCurrentUserData();
             renderProWatchlistUI();
           }
+          return;
         }
+
+        const symRow = e.target.closest('[data-wl-symbol]');
+        if (symRow) {
+          selectSymbol(symRow.dataset.wlSymbol);
+        }
+      });
+
+      container.addEventListener('dragstart', (e) => {
+        const row = e.target.closest('[data-wl-idx]');
+        if (!row) return;
+        wlDraggedIndex = Number(row.dataset.wlIdx);
+        row.classList.add('opacity-40');
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      });
+
+      container.addEventListener('dragover', (e) => {
+        const row = e.target.closest('[data-wl-idx]');
+        if (!row || wlDraggedIndex === null) return;
+        e.preventDefault();
+        row.classList.add('border-t-2', 'border-t-[#2962ff]');
+      });
+
+      container.addEventListener('dragleave', (e) => {
+        const row = e.target.closest('[data-wl-idx]');
+        if (row) row.classList.remove('border-t-2', 'border-t-[#2962ff]');
+      });
+
+      container.addEventListener('drop', (e) => {
+        const row = e.target.closest('[data-wl-idx]');
+        if (!row || wlDraggedIndex === null) return;
+        e.preventDefault();
+        row.classList.remove('border-t-2', 'border-t-[#2962ff]');
+        const targetIdx = Number(row.dataset.wlIdx);
+        const wl = getActiveProWatchlist();
+        if (wl && !isNaN(targetIdx) && targetIdx !== wlDraggedIndex) {
+          const [moved] = wl.items.splice(wlDraggedIndex, 1);
+          wl.items.splice(targetIdx, 0, moved);
+          syncLegacyWatchlistMirror();
+          persistCurrentUserData();
+          renderProWatchlistUI();
+        }
+        wlDraggedIndex = null;
+      });
+
+      container.addEventListener('dragend', () => {
+        wlDraggedIndex = null;
+        container.querySelectorAll('.wl-draggable-row').forEach(r => {
+          r.classList.remove('opacity-40', 'border-t-2', 'border-t-[#2962ff]');
+        });
       });
     }
 
     // =========================================================================
-    // 16. MOBILE NAVIGATION (< 1024px)
+    // 18. CUSTOM SYMBOL ADDITION & STATUS BAR
     // =========================================================================
-    function switchMobileTab(tab) {
+    async function addSymbolInternal(rawSym, targetUniverseOverride = null, selectAfter = false) {
+      let cleanSym = normalizeTerminalSymbol(rawSym);
+      if (!cleanSym) return false;
+
+      let targetUniv = targetUniverseOverride;
+      if (!targetUniv) {
+        if (FOREX_ONLY_SET.has(cleanSym)) targetUniv = 'CFD';
+        else if (US_STOCK_SET.has(cleanSym) && !cleanSym.includes('-USDT')) targetUniv = 'STOCKS';
+        else {
+          if (!cleanSym.includes('-')) cleanSym = `${cleanSym}-USDT`;
+          const base = cleanSym.replace('-USDT', '');
+          if (isTokenizedBase(base)) targetUniv = 'TOKEN';
+          else targetUniv = 'CRYPTO';
+        }
+      }
+
+      const existing = (state.cache[targetUniv] || []).find(a => a.symbol === cleanSym);
+      if (existing) {
+        if (selectAfter) selectSymbol(cleanSym);
+        return true;
+      }
+
+      if (targetUniv === 'CRYPTO' || targetUniv === 'TOKEN') {
+        const base = cleanSym.replace('-USDT', '');
+        const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+        const dynCfg = deriveDynamicOkxConfig(hObj);
+        const pair = { symbol: cleanSym, base, displaySymbol: base, market: targetUniv, vol24h: 0 };
+        const asset = await fetchSingleOkxPair(pair, dynCfg);
+        if (!asset) return false;
+        state.cache[targetUniv].unshift(asset);
+        if (!state.userCustomSymbols[targetUniv].includes(cleanSym)) {
+          state.userCustomSymbols[targetUniv].push(cleanSym);
+        }
+        persistCurrentUserData();
+        invalidateScreenerMemo();
+        if (wsEngine.enabled) {
+          syncOkxTickerSubscriptions();
+          syncOkxSelectedCandleSubscriptions();
+        }
+        if (selectAfter) selectSymbol(cleanSym);
+        return true;
+      }
+
+      if (targetUniv === 'STOCKS') {
+        if (!state.userCustomSymbols.STOCKS.includes(cleanSym)) {
+          state.userCustomSymbols.STOCKS.push(cleanSym);
+        }
+        US_STOCK_SET.add(cleanSym);
+        await fetchUsStocksUniverse();
+        if (selectAfter) selectSymbol(cleanSym);
+        return true;
+      }
+
+      if (!state.userCustomSymbols.CFD.includes(cleanSym)) {
+        state.userCustomSymbols.CFD.push(cleanSym);
+      }
+      await fetchBiquoteUniverse('CFD');
+      if (selectAfter) selectSymbol(cleanSym);
+      return true;
+    }
+
+    async function hydrateUserCustomSymbolsForUniverse(univ) {
+      const list = state.userCustomSymbols[univ] || [];
+      for (const sym of list) {
+        const exists = (state.cache[univ] || []).some(a => a.symbol === sym);
+        if (!exists) {
+          await addSymbolInternal(sym, univ, false);
+        }
+      }
+    }
+
+    function updateBottomStatusBar() {
+      const el = document.getElementById('status-model-summary');
+      if (!el) return;
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const labelMap = { CRYPTO: 'CRYPTO', TOKEN: 'TOKENİZE', CFD: 'FOREX', STOCKS: 'STOCKS' };
+      const univLabel = state.universe.startsWith('custom_') ? 'MY SCREENER' : (labelMap[state.universe] || state.universe);
+      const prof = getActiveMarketProfile();
+      const adrText = (prof.enabled && prof.adrEnabled) ? `ADR_V ≥ ${Number(prof.adrMinPct).toFixed(1)}%` : 'ADR_V OFF';
+      el.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${univLabel} · ${adrText} · ${state.direction}`;
+    }
+
+    // =========================================================================
+    // 19. MOBILE RESPONSIVE NAVIGATION (< 1024px)
+    // =========================================================================
+    let mobileActiveTab = 'chart';
+
+    function setMobileActiveTab(tab) {
+      mobileActiveTab = tab;
       if (window.innerWidth >= 1024) return;
-      const sidebar = document.getElementById('left-sidebar');
+
+      const leftSidebar = document.getElementById('left-sidebar');
+      const rightWorkspace = document.getElementById('right-chart-workspace');
       const wlPanel = document.getElementById('watchlist-panel');
       const scrPanel = document.getElementById('screener-panel');
-      const chartArea = document.getElementById('right-chart-workspace');
 
       if (tab === 'chart') {
-        sidebar.classList.add('hidden');
-        chartArea.classList.remove('hidden');
-      } else if (tab === 'screener') {
-        chartArea.classList.add('hidden');
-        sidebar.classList.remove('hidden');
-        wlPanel.classList.add('hidden');
-        scrPanel.classList.remove('hidden');
-      } else if (tab === 'watchlist') {
-        chartArea.classList.add('hidden');
-        sidebar.classList.remove('hidden');
-        scrPanel.classList.add('hidden');
-        wlPanel.classList.remove('hidden');
+        leftSidebar.classList.add('hidden');
+        rightWorkspace.classList.remove('hidden');
+      } else {
+        rightWorkspace.classList.add('hidden');
+        leftSidebar.classList.remove('hidden');
+        if (tab === 'watchlist') {
+          wlPanel.classList.remove('hidden');
+          scrPanel.classList.add('hidden');
+        } else {
+          wlPanel.classList.add('hidden');
+          scrPanel.classList.remove('hidden');
+        }
       }
 
       document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
-        const isActive = btn.dataset.mobileTab === tab;
-        btn.classList.toggle('text-[#2962ff]', isActive);
-        btn.classList.toggle('font-semibold', isActive);
-        btn.classList.toggle('text-ziks-muted', !isActive);
+        const isCurrent = btn.dataset.mobileTab === tab;
+        btn.classList.toggle('text-[#2962ff]', isCurrent);
+        btn.classList.toggle('font-semibold', isCurrent);
+        btn.classList.toggle('text-ziks-muted', !isCurrent);
+        btn.classList.toggle('font-medium', !isCurrent);
       });
     }
 
     function bindMobileNavigation() {
       document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
-        btn.addEventListener('click', () => switchMobileTab(btn.dataset.mobileTab));
+        btn.addEventListener('click', () => setMobileActiveTab(btn.dataset.mobileTab));
       });
 
-      const handleResize = () => {
-        const sidebar = document.getElementById('left-sidebar');
+      const syncResponsiveLayout = () => {
+        const leftSidebar = document.getElementById('left-sidebar');
+        const rightWorkspace = document.getElementById('right-chart-workspace');
         const wlPanel = document.getElementById('watchlist-panel');
         const scrPanel = document.getElementById('screener-panel');
-        const chartArea = document.getElementById('right-chart-workspace');
 
         if (window.innerWidth >= 1024) {
-          sidebar.classList.remove('hidden');
+          leftSidebar.classList.remove('hidden');
+          rightWorkspace.classList.remove('hidden');
           wlPanel.classList.remove('hidden');
           scrPanel.classList.remove('hidden');
-          chartArea.classList.remove('hidden');
         } else {
-          switchMobileTab('chart');
+          setMobileActiveTab(mobileActiveTab);
         }
       };
 
-      window.addEventListener('resize', handleResize);
-      handleResize();
+      window.addEventListener('resize', syncResponsiveLayout);
+      syncResponsiveLayout();
     }
   </script>
 </body>
