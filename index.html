@@ -1158,7 +1158,7 @@
 
         <!-- Multi-Chart Grid Container (Kalıcı DM Charts Panel Havuzu) -->
         <div id="multi-chart-grid" class="flex-1 min-w-0 min-h-0 w-full h-full grid gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden">
-          <!-- Kalıcı 1..4 DM Charts panelleri unmount edilmeden burada yönetilir -->
+          <!-- Kalıcı 1..4 DM Charts panelleri burada yönetilir -->
         </div>
 
         <!-- ================================================================= -->
@@ -1552,7 +1552,7 @@
     const US_STOCK_SET = new Set([
       ...US_STOCKS_CATALOG,
       'SPY', 'QQQ', 'IWM', 'GLD', 'SLV', 'UBER', 'CRWD', 'PANW', 'JPM', 'GS', 'LLY', 'XOM', 'BA',
-      'INTC', 'HOOD', 'SOFI', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'DIS', 'V', 'MA', 'COST', 'WMT', 'UNH'
+      'INTC', 'HOOD', 'SOFI', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'DIS', 'V', 'MA', 'COST', 'WMT', 'UNH', 'OSCR'
     ]);
 
     const OKX_EQUITY_PERP_SET = new Set([
@@ -1604,7 +1604,7 @@
       clean = clean.replace(/\.P$/, '');
       clean = clean.replace(/-SWAP$/, '');
 
-      if (FOREX_ONLY_SET.has(clean) || US_STOCK_SET.has(clean)) {
+      if (FOREX_ONLY_SET.has(clean) || US_STOCK_SET.has(clean) || XSTOCK_TICKERS.has(clean)) {
         return clean;
       }
       if (clean === 'BTCUSD' || clean === 'BTC') return 'BTC-USDT';
@@ -1649,7 +1649,7 @@
         return cfdEntry.tv;
       }
 
-      if (US_STOCK_SET.has(upper) || (state.cache.STOCKS || []).some(s => s.symbol === upper)) {
+      if (US_STOCK_SET.has(upper) || XSTOCK_TICKERS.has(upper) || (state.cache.STOCKS || []).some(s => s.symbol === upper)) {
         return resolveStockChartSymbol(upper);
       }
 
@@ -1691,8 +1691,6 @@
       { label: '$100M+', minM: 100.0 }
     ];
 
-    // Varsayılan filtreler 150 paritenin tamamının eksiksiz görünmesi için açık/esnek başlar;
-    // kullanıcı FILTERS çekmecesinden istediği eşiği anında uygulayabilir.
     const DEFAULT_MARKET_PROFILES = {
       CRYPTO: {
         title: 'CRYPTO SETTINGS',
@@ -2473,7 +2471,7 @@
     }
 
     // =========================================================================
-    // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER (ZERO REMOUNT, SETSYMBOL,
+    // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER (DIRECT SRC + IN-FRAME SYNC,
     //    150MS DEBOUNCE & TWO-WAY ONINTERVALCHANGED TIMEFRAME SYNC)
     // =========================================================================
     const SYMBOL_SWITCH_DEBOUNCE_MS = 150;
@@ -2533,6 +2531,10 @@
       }
 
       pane.tf = displayTf;
+      const frame = document.getElementById(`dmcharts-frame-${paneIdx}`);
+      if (frame) {
+        frame.dataset.src = buildDmChartUrl(pane.symbol, pane.tf);
+      }
 
       if ((state.horizonSync || state.chartLayout === 'cve-3') && pane.role && ['E', 'V', 'C'].includes(pane.role)) {
         const hObj = state.horizons[state.activeHorizon];
@@ -2568,7 +2570,6 @@
         const win = frame.contentWindow;
         if (!win) return;
 
-        // Same-origin chart iframe içerisindeki WebSocket kurucusunu Exponential Backoff + 3-hata korumasına al
         if (typeof window.installSafeWebSocketGuard === 'function') {
           window.installSafeWebSocketGuard(win);
         }
@@ -2588,7 +2589,6 @@
               if (!chart) return;
               reg.chart = chart;
 
-              // Çoklu düzende paylaşılan localStorage'ın 0. veya 1. pencere periyodunu ezmesini önle
               reg.suppressIntervalEventUntil = Date.now() + 1800;
 
               const enforceTargetResolution = () => {
@@ -2668,70 +2668,61 @@
 
       const dmSym = formatDmSymbol(pane.symbol);
       const interval = formatDmInterval(pane.tf);
+      const targetUrl = buildDmChartUrl(pane.symbol, pane.tf);
       const reg = chartInstanceRegistry[paneIdx];
 
-      // Mevcut açık iframe kesinlikle silinmez / yeniden yüklenmez; sadece ilk kez boot ediliyorsa src atanır
-      if (frame.dataset.booted !== '1') {
-        const url = buildDmChartUrl(pane.symbol, pane.tf);
-        primeLocalStorageForPane(dmSym, interval);
-        frame.dataset.booted = '1';
-        frame.dataset.src = url;
-        frame.onload = () => {
-          attachChartWidgetInstance(paneIdx, frame, 0);
-        };
-        frame.src = url;
+      // Eğer aynı sembol ve aynı zaman dilimi URL'i zaten yüklüyse gereksiz src ataması yapma (kasma olmaz)
+      if (frame.dataset.booted === '1' && frame.dataset.src === targetUrl) {
+        updatePaneHeaderDOM(paneIdx);
         return;
       }
 
-      const needSymUpdate = symbolChanged && reg.appliedDmSym !== dmSym;
-      const needTfUpdate = tfChanged && reg.appliedInterval !== interval;
-      if (!needSymUpdate && !needTfUpdate) return;
+      primeLocalStorageForPane(dmSym, interval);
+      reg.suppressIntervalEventUntil = Date.now() + 1200;
 
-      if (needTfUpdate) {
-        reg.suppressIntervalEventUntil = Date.now() + 1200;
-      }
-
-      let updatedDirectly = false;
+      // Eğer içteki widget doğrudan setSymbol / setResolution destekliyorsa anında tetikle,
+      // ancak dmcharts'ın yeni pariteyi kesin açması için iframe.src özelliğini de mutlaka güncelle!
       try {
         const win = frame.contentWindow;
         const widget = reg.widget || (win && (win.tvWidget || win.widget || win.chartWidget));
         const chart = reg.chart || (widget && typeof widget.activeChart === 'function' ? widget.activeChart() : null);
 
         if (chart) {
-          if (needSymUpdate && typeof chart.setSymbol === 'function') {
-            chart.setSymbol(dmSym, () => {
-              reg.appliedDmSym = dmSym;
-            });
-            reg.appliedDmSym = dmSym;
-            updatedDirectly = true;
+          if (symbolChanged && typeof chart.setSymbol === 'function') {
+            chart.setSymbol(dmSym, () => {});
           }
-          if (needTfUpdate && typeof chart.setResolution === 'function') {
-            chart.setResolution(interval, () => {
-              reg.appliedInterval = interval;
-              updatePaneHeaderDOM(paneIdx);
-            });
-            reg.appliedInterval = interval;
-            updatedDirectly = true;
+          if (tfChanged && typeof chart.setResolution === 'function') {
+            chart.setResolution(interval, () => {});
           }
+        }
+
+        if (win) {
+          win.postMessage({
+            type: 'SET_SYMBOL',
+            symbol: dmSym,
+            interval: interval,
+            resolution: interval
+          }, '*');
+          win.postMessage({
+            name: 'set-symbol',
+            data: { symbol: dmSym, resolution: interval }
+          }, '*');
         }
       } catch {}
 
-      try {
-        frame.contentWindow?.postMessage({
-          type: 'SET_SYMBOL',
-          symbol: dmSym,
-          interval: interval,
-          resolution: interval
-        }, '*');
-        frame.contentWindow?.postMessage({
-          name: 'set-symbol',
-          data: { symbol: dmSym, resolution: interval }
-        }, '*');
-        if (!updatedDirectly) {
-          if (needSymUpdate) reg.appliedDmSym = dmSym;
-          if (needTfUpdate) reg.appliedInterval = interval;
-        }
-      } catch {}
+      // Widget referansını sıfırla ve iframe src'sini yeni parametrelerle doğrudan güncelle
+      reg.widget = null;
+      reg.chart = null;
+      reg.bound = false;
+      reg.appliedDmSym = dmSym;
+      reg.appliedInterval = interval;
+
+      frame.dataset.booted = '1';
+      frame.dataset.src = targetUrl;
+      frame.onload = () => {
+        attachChartWidgetInstance(paneIdx, frame, 0);
+      };
+      frame.src = targetUrl;
 
       updatePaneHeaderDOM(paneIdx);
     }
@@ -2976,6 +2967,10 @@
             setTimeout(() => bootSequentially(listPos + 1), 120);
           };
 
+          const reg = chartInstanceRegistry[idx];
+          reg.appliedDmSym = dmSym;
+          reg.appliedInterval = interval;
+
           frame.dataset.booted = '1';
           frame.dataset.src = url;
           frame.onload = () => {
@@ -3183,7 +3178,7 @@
           if (val) {
             dropdown.classList.add('hidden');
             input.blur();
-            selectSymbol(normalizeTerminalSymbol(val));
+            selectSymbol(val);
           }
         } else if (e.key === 'Escape') {
           dropdown.classList.add('hidden');
@@ -3197,7 +3192,7 @@
         const sym = btn.dataset.globalSym;
         input.value = '';
         dropdown.classList.add('hidden');
-        selectSymbol(normalizeTerminalSymbol(sym));
+        selectSymbol(sym);
       });
 
       window.addEventListener('click', (e) => {
@@ -4270,8 +4265,6 @@
       okxCandleQueue.clear();
       setProgress(15);
 
-      // 1. Önce merkezi backend önbelleğinden (/api/okx/tickers?instType=ALL) SWAP + SPOT toplu ticker al;
-      // backend erişilemezse doğrudan OKX /api/v5/market/tickers?instType=SWAP ve SPOT endpoint'lerini kullan.
       let rawTickerList = [];
       const serverTickers = await fetchOkxWithRetry('/api/okx/tickers?instType=ALL', { maxRetries: 1, timeoutMs: 3500 });
       if (serverTickers && (Array.isArray(serverTickers.swap) || Array.isArray(serverTickers.spot))) {
@@ -4286,7 +4279,6 @@
 
       if (scanId !== activeUniverseScanId) return;
 
-      // SWAP ve SPOT paritelerini birleştirip USDT bazında tekilleştir (SWAP öncelikli)
       const dedupMap = new Map();
       for (const t of rawTickerList) {
         const rawId = String(t.instId || '');
@@ -4327,7 +4319,6 @@
       if (universeType === 'TOKEN') {
         filteredPairs = allTickerPairs.filter(p => p.market === 'TOKEN');
       } else {
-        // Tam 150 pariteyi hacme göre al ve tamamını anında listeye yerleştir
         filteredPairs = allTickerPairs.filter(p => p.market === 'CRYPTO').slice(0, 150);
       }
 
@@ -4340,7 +4331,6 @@
       const existingMap = new Map((state.cache[universeType] || []).map(a => [a.symbol, a]));
       const mergedList = filteredPairs.map(p => existingMap.get(p.symbol) || buildPreliminaryTickerAsset(p));
 
-      // Tüm 150 pariteyi anında önbelleğe yaz ve ekrana çiz
       state.cache[universeType] = mergedList;
       invalidateScreenerMemo();
       renderScreener();
@@ -4386,7 +4376,6 @@
         return asset;
       };
 
-      // Önce ekranda görünen ilk 20 parite + Watchlist pariteleri yüksek öncelikle işlenir
       await Promise.all(
         priorityPairs.map(({ pair }) => okxCandleQueue.enqueue(() => hydratePair(pair), 0, qGen))
       );
@@ -4394,7 +4383,6 @@
       if (scanId !== activeUniverseScanId) return;
       renderScreener();
 
-      // Kalan pariteler 429 olmadan arka planda kuyruktan (max 2 eşzamanlı + 300ms) tamamlanır
       Promise.all(
         backgroundPairs.map(({ pair }) => okxCandleQueue.enqueue(() => hydratePair(pair), 1, qGen))
       ).then(() => {
@@ -4413,7 +4401,6 @@
       const eLimit = Math.min(280, Math.max(80, 50 * dynCfg.eAgg));
       const vLimit = Math.min(300, Math.max(160, 26 * dynCfg.vAgg * dynCfg.cFromVRatio));
 
-      // Önce backend in-memory cache (/api/okx/candles) üzerinden çek; yanıt gelmezse doğrudan OKX'e düş
       const fetchCandleSeries = async (instId, bar, limit) => {
         const srv = await fetchOkxWithRetry(
           `/api/okx/candles?instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${limit}`,
@@ -5346,7 +5333,6 @@
         return;
       }
 
-      // Kesme (.slice) olmadan tüm pariteler eksiksiz listelenir
       tbody.innerHTML = rows.map(r => {
         const isSelected = state.selectedSymbol === r.symbol;
         const isStarred = isSymbolInActiveWatchlist(r.symbol);
@@ -5482,7 +5468,7 @@
     }
 
     // =========================================================================
-    // 16. SELECT SYMBOL (ZERO REMOUNT, 150MS DEBOUNCE, PERSISTENT INSTANCES)
+    // 16. SELECT SYMBOL (DIRECT IFRAME SRC UPDATE + 150MS DEBOUNCE)
     // =========================================================================
     function selectSymbol(symbol) {
       const cleanSym = normalizeTerminalSymbol(symbol);
@@ -6134,7 +6120,7 @@
       let targetUniv = targetUniverseOverride;
       if (!targetUniv) {
         if (FOREX_ONLY_SET.has(cleanSym)) targetUniv = 'CFD';
-        else if (US_STOCK_SET.has(cleanSym) && !cleanSym.includes('-USDT')) targetUniv = 'STOCKS';
+        else if ((US_STOCK_SET.has(cleanSym) || XSTOCK_TICKERS.has(cleanSym)) && !cleanSym.includes('-USDT')) targetUniv = 'STOCKS';
         else {
           if (!cleanSym.includes('-')) cleanSym = `${cleanSym}-USDT`;
           const base = cleanSym.replace('-USDT', '');
