@@ -303,7 +303,7 @@ app.get('/index.html', (req, res) => {
 });
 
 // =============================================================================
-// 4. ORİJİNAL SADE DMCHARTS PROXY (502 VE YÖNLENDİRME HATASIZ)
+// 4. DÖNGÜ KORUMALI DMCHARTS PROXY
 // =============================================================================
 const dmProxy = createProxyMiddleware({
   target: 'https://dmcharts.com',
@@ -311,9 +311,18 @@ const dmProxy = createProxyMiddleware({
   ws: true,
   cookieDomainRewrite: '',
   pathRewrite: { '^/chart': '' },
+  onProxyReq: function (proxyReq) {
+    proxyReq.setHeader('Origin', 'https://dmcharts.com');
+    proxyReq.setHeader('Referer', 'https://dmcharts.com');
+  },
   onProxyRes: function (proxyRes) {
     delete proxyRes.headers['x-frame-options'];
     delete proxyRes.headers['content-security-policy'];
+    // Sonsuz yönlendirme döngüsünü kıran kritik satır:
+    if (proxyRes.headers.location) {
+      delete proxyRes.headers.location;
+      proxyRes.statusCode = 200;
+    }
   }
 });
 
