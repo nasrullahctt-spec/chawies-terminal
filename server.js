@@ -420,7 +420,7 @@ const DMCHARTS_INJECTED_BRIDGE = `
 
   // DMCharts ilk açılışta açık tema beyazlığı göstermesin
   try {
-    if (!localStorage.getItem('theme')) {
+    if (localStorage.getItem('theme') !== 'dark') {
       localStorage.setItem('theme', 'dark');
     }
   } catch (e) {}
@@ -428,28 +428,17 @@ const DMCHARTS_INJECTED_BRIDGE = `
   var currentSym = new URLSearchParams(window.location.search).get('symbol') || 'OKX:BTCUSDT';
   var currentRes = new URLSearchParams(window.location.search).get('interval') || '15';
 
-  function normalizeTickerForDm(rawSym) {
-    var s = String(rawSym || '').trim().toUpperCase();
-    if (!s) return '';
-    // OKX:XCYPHUSDT -> CYPH, OKX:BTCUSDT -> BTCUSDT
-    var withoutEx = s.indexOf(':') !== -1 ? s.split(':')[1] : s;
-    if (/^X[A-Z]{2,8}USDT$/.test(withoutEx)) {
-      return withoutEx.replace(/^X/, '').replace(/USDT$/, '');
-    }
-    return withoutEx;
-  }
-
   function applySymbolToDmUi(sym) {
-    var targetTicker = normalizeTickerForDm(sym);
+    var targetTicker = String(sym || '').trim().toUpperCase();
     if (!targetTicker) return false;
 
-    // 1. Üst araç çubuğundaki aktif sembol butonunu bul ve tıkla
+    // Üst araç çubuğundaki aktif sembol butonunu bul ve tıkla
     var buttons = Array.from(document.querySelectorAll('button'));
     var symBtn = buttons.find(function (b) {
       var r = b.getBoundingClientRect();
       if (r.width < 30 || r.height < 16 || r.top < 0 || r.top > 60 || r.left > 320) return false;
       var txt = (b.textContent || '').trim();
-      return /^[A-Z0-9._-]{2,18}(\\.P)?$/.test(txt) && txt !== 'Main' && txt !== 'Sor' && txt !== 'Ask';
+      return /^[A-Z0-9._:-]{2,22}(\\.P)?$/.test(txt) && txt !== 'Main' && txt !== 'Sor' && txt !== 'Ask';
     });
 
     if (!symBtn) return false;
@@ -470,7 +459,7 @@ const DMCHARTS_INJECTED_BRIDGE = `
 
       setTimeout(function () {
         searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-      }, 180);
+      }, 160);
     }, 80);
 
     return true;
@@ -522,7 +511,7 @@ const DMCHARTS_INJECTED_BRIDGE = `
 `;
 
 // =============================================================================
-// 4. ANA SAYFA VE DMCHARTS /chart/* PROXY ROTALARI (302 DÖNGÜSÜZ)
+// 4. ANA SAYFA VE DMCHARTS /chart/* PROXY ROTALARI (SIFIR 302 DÖNGÜSÜ)
 // =============================================================================
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
@@ -537,15 +526,13 @@ app.all('/cdn-cgi/*', (req, res) => {
   res.status(204).end();
 });
 
-// /chart (sonunda / olmadan) gelirse tek seferlik /chart/ yönlendirmesi yap
-app.get('/chart', (req, res) => {
-  const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
-  return res.redirect(302, `/chart/${qs}`);
-});
+// /chart ve /chart/* isteklerini tarayıcıya 302 döndürmeden doğrudan upstream'den sun
+async function handleDmChartsProxy(req, res) {
+  const qsIndex = req.originalUrl.indexOf('?');
+  const qs = qsIndex !== -1 ? req.originalUrl.slice(qsIndex) : '';
+  const upstreamPath = req.path === '/chart' ? `/chart/${qs}` : req.originalUrl;
+  const upstreamUrl = `${DM_CHARTS_ORIGIN}${upstreamPath}`;
 
-// /chart/* isteklerini doğrudan https://dmcharts.com/chart/* adresine proxy et
-app.all('/chart/*', async (req, res) => {
-  const upstreamUrl = `${DM_CHARTS_ORIGIN}${req.originalUrl}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
 
@@ -554,6 +541,7 @@ app.all('/chart/*', async (req, res) => {
       'User-Agent': req.headers['user-agent'] || BROWSER_UA,
       'Accept': req.headers['accept'] || '*/*',
       'Accept-Language': req.headers['accept-language'] || 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+      'Accept-Encoding': 'identity',
       'Origin': DM_CHARTS_ORIGIN,
       'Referer': `${DM_CHARTS_ORIGIN}/chart/`
     };
@@ -600,13 +588,15 @@ app.all('/chart/*', async (req, res) => {
 
     const buffer = Buffer.from(await upstreamRes.arrayBuffer());
     return res.status(upstreamRes.status).send(buffer);
-  } catch (err) {
+  } catch {
     clearTimeout(timeout);
     if (!res.headersSent) {
       res.status(502).send('DMCharts upstream timeout');
     }
   }
-});
+}
+
+app.all(['/chart', '/chart/*'], handleDmChartsProxy);
 
 // Statik dosyalar (varsa)
 app.use(express.static(__dirname));
