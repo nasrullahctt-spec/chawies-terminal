@@ -403,6 +403,25 @@ app.get('/api/stocks', async (req, res) => {
   return res.json(bars);
 });
 
+// Tokenize OKX paritelerinde (OKX:X...USDT) borsada olmayan "OKX:" önekini temizle -> X...USDT
+const STANDARD_OKX_X_COINS = new Set([
+  'XRP', 'XLM', 'XMR', 'XTZ', 'XAUT', 'XEC', 'XCH', 'XDC', 'XNO', 'XVS', 'XAI', 'XION', 'XTER', 'XPL', 'XETA', 'XPR'
+]);
+
+function normalizeDmChartSymbol(rawSymbol) {
+  const sym = String(rawSymbol || '').trim().toUpperCase();
+  const match = sym.match(/^OKX:(X([A-Z0-9]{2,}))-?(USDT|USDC)(\.P)?$/);
+  if (match) {
+    const fullBase = match[1]; // örn: XCYPH, XMINIMAX, XRP
+    const quote = match[3];
+    const suffix = match[4] || '';
+    if (!STANDARD_OKX_X_COINS.has(fullBase)) {
+      return `${fullBase}${quote}${suffix}`;
+    }
+  }
+  return sym;
+}
+
 // =============================================================================
 // 3. DMCHARTS KARANLIK ARKA PLAN & TICKER KOMUT KÖPRÜSÜ (NATIVE DMCHARTS)
 // =============================================================================
@@ -418,6 +437,20 @@ const DMCHARTS_INJECTED_BRIDGE = `
   if (window.__CHAWIES_DM_BRIDGE__) return;
   window.__CHAWIES_DM_BRIDGE__ = true;
 
+  var STANDARD_X_COINS = {
+    XRP: 1, XLM: 1, XMR: 1, XTZ: 1, XAUT: 1, XEC: 1, XCH: 1, XDC: 1,
+    XNO: 1, XVS: 1, XAI: 1, XION: 1, XTER: 1, XPL: 1, XETA: 1, XPR: 1
+  };
+
+  function normalizeDmSymbol(raw) {
+    var s = String(raw || '').trim().toUpperCase();
+    var m = s.match(/^OKX:(X([A-Z0-9]{2,}))-?(USDT|USDC)(\\.P)?$/);
+    if (m && !STANDARD_X_COINS[m[1]]) {
+      return m[1] + m[3] + (m[4] || '');
+    }
+    return s;
+  }
+
   // DMCharts ilk açılışta açık tema beyazlığı göstermesin
   try {
     if (localStorage.getItem('theme') !== 'dark') {
@@ -425,23 +458,38 @@ const DMCHARTS_INJECTED_BRIDGE = `
     }
   } catch (e) {}
 
-  var currentSym = new URLSearchParams(window.location.search).get('symbol') || 'OKX:BTCUSDT';
+  var currentSym = normalizeDmSymbol(new URLSearchParams(window.location.search).get('symbol') || 'OKX:BTCUSDT');
   var currentRes = new URLSearchParams(window.location.search).get('interval') || '15';
+  var symbolRetryTimer = null;
 
-  function applySymbolToDmUi(sym) {
-    var targetTicker = String(sym || '').trim().toUpperCase();
+  function applySymbolToDmUi(sym, attempt) {
+    var targetTicker = normalizeDmSymbol(sym);
     if (!targetTicker) return false;
+    var tryCount = attempt || 0;
+
+    if (symbolRetryTimer) {
+      clearTimeout(symbolRetryTimer);
+      symbolRetryTimer = null;
+    }
 
     // Üst araç çubuğundaki aktif sembol butonunu bul ve tıkla
     var buttons = Array.from(document.querySelectorAll('button'));
     var symBtn = buttons.find(function (b) {
       var r = b.getBoundingClientRect();
-      if (r.width < 30 || r.height < 16 || r.top < 0 || r.top > 60 || r.left > 320) return false;
+      if (r.width < 28 || r.height < 16 || r.top < 0 || r.top > 95 || r.left > 360) return false;
       var txt = (b.textContent || '').trim();
-      return /^[A-Z0-9._:-]{2,22}(\\.P)?$/.test(txt) && txt !== 'Main' && txt !== 'Sor' && txt !== 'Ask';
+      return /^[A-Z0-9._:-]{2,24}(\\.P)?$/.test(txt) && txt !== 'Main' && txt !== 'Sor' && txt !== 'Ask';
     });
 
-    if (!symBtn) return false;
+    if (!symBtn) {
+      if (tryCount < 15) {
+        symbolRetryTimer = setTimeout(function () {
+          applySymbolToDmUi(targetTicker, tryCount + 1);
+        }, 250);
+      }
+      return false;
+    }
+
     symBtn.click();
 
     setTimeout(function () {
@@ -459,8 +507,8 @@ const DMCHARTS_INJECTED_BRIDGE = `
 
       setTimeout(function () {
         searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-      }, 160);
-    }, 80);
+      }, 220);
+    }, 90);
 
     return true;
   }
@@ -471,8 +519,8 @@ const DMCHARTS_INJECTED_BRIDGE = `
     resolution: function () { return currentRes; },
     setSymbol: function (sym, cb) {
       if (sym) {
-        currentSym = String(sym);
-        applySymbolToDmUi(currentSym);
+        currentSym = normalizeDmSymbol(sym);
+        applySymbolToDmUi(currentSym, 0);
       }
       if (typeof cb === 'function') setTimeout(cb, 50);
     },
@@ -502,8 +550,8 @@ const DMCHARTS_INJECTED_BRIDGE = `
     if (!d || typeof d !== 'object') return;
     var nextSym = d.symbol || (d.data && d.data.symbol);
     if ((d.type === 'SET_SYMBOL' || d.name === 'set-symbol') && nextSym) {
-      currentSym = String(nextSym);
-      applySymbolToDmUi(currentSym);
+      currentSym = normalizeDmSymbol(nextSym);
+      applySymbolToDmUi(currentSym, 0);
     }
   });
 })();
@@ -529,9 +577,16 @@ app.all('/cdn-cgi/*', (req, res) => {
 // /chart ve /chart/* isteklerini tarayıcıya 302 döndürmeden doğrudan upstream'den sun
 async function handleDmChartsProxy(req, res) {
   const qsIndex = req.originalUrl.indexOf('?');
-  const qs = qsIndex !== -1 ? req.originalUrl.slice(qsIndex) : '';
-  const upstreamPath = req.path === '/chart' ? `/chart/${qs}` : req.originalUrl;
-  const upstreamUrl = `${DM_CHARTS_ORIGIN}${upstreamPath}`;
+  let qs = qsIndex !== -1 ? req.originalUrl.slice(qsIndex) : '';
+  if (qs) {
+    const params = new URLSearchParams(qs.slice(1));
+    if (params.has('symbol')) {
+      params.set('symbol', normalizeDmChartSymbol(params.get('symbol')));
+      qs = `?${params.toString()}`;
+    }
+  }
+  const basePath = req.path === '/chart' ? '/chart/' : req.path;
+  const upstreamUrl = `${DM_CHARTS_ORIGIN}${basePath}${qs}`;
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
@@ -599,7 +654,7 @@ async function handleDmChartsProxy(req, res) {
 app.all(['/chart', '/chart/*'], handleDmChartsProxy);
 
 // Statik dosyalar (varsa)
-app.use(express.static(__dirname));
+app.use(express.static(__dirname, { redirect: false }));
 
 // HTTP & WebSocket sunucusunu başlat
 const server = http.createServer(app);
