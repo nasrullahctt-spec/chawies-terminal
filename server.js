@@ -2,24 +2,40 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
-const hpm = require('http-proxy-middleware');
-const { createProxyMiddleware } = hpm;
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const DM_CHARTS_ORIGIN = 'https://dmcharts.com';
 
-// Render / reverse-proxy arkasında doğru istemci protokolü için
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
 app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
 
 // =============================================================================
 // 1. OKX HIZ SINIRI KORUMALI KUYRUK (RATE-LIMIT QUEUE) & ÖNBELLEK (CACHE)
 // =============================================================================
 const okxMemoryCache = new Map();
-const OKX_TICKERS_TTL_MS = 10 * 1000; // 10 saniye
-const OKX_CANDLES_TTL_MS = 20 * 1000; // 20 saniye
+const inFlightOkxRequests = new Map();
+
+const OKX_TICKERS_TTL_MS = 15 * 1000; // 15 saniye
+const OKX_CANDLES_TTL_MS = 60 * 1000; // 60 saniye
+const MAX_OKX_CACHE_ENTRIES = 1500;
+
+function pruneCacheIfNeeded(map, maxEntries) {
+  if (map.size <= maxEntries) return;
+  const toDelete = map.size - maxEntries;
+  let count = 0;
+  for (const key of map.keys()) {
+    map.delete(key);
+    count++;
+    if (count >= toDelete) break;
+  }
+}
 
 class ServerOkxQueue {
-  constructor({ concurrency = 3, minIntervalMs = 220 } = {}) {
+  constructor({ concurrency = 3, minIntervalMs = 200 } = {}) {
     this.concurrency = concurrency;
     this.minIntervalMs = minIntervalMs;
     this.activeCount = 0;
@@ -79,7 +95,7 @@ class ServerOkxQueue {
   }
 }
 
-const okxQueue = new ServerOkxQueue({ concurrency: 3, minIntervalMs: 220 });
+const okxQueue = new ServerOkxQueue({ concurrency: 3, minIntervalMs: 200 });
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -91,21 +107,23 @@ async function fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, maxRetries = 3
 
   while (attempt <= maxRetries) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6500);
+    const timer = setTimeout(() => controller.abort(), 6000);
 
     try {
       const response = await fetch(currentUrl, {
         signal: controller.signal,
         headers: {
           'Accept': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (compatible; ChawiesTerminal/1.0)'
+          'Accept-Language': 'en-US,en;q=0.9',
+          'User-Agent': BROWSER_UA
         }
       });
       clearTimeout(timer);
 
       if (response.status === 429) {
         const retryAfter = parseInt(response.headers.get('retry-after') || '0', 10);
-        const backoffMs = Math.max(retryAfter * 1000, 1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 150);
+        const backoffMs =
+          Math.max(retryAfter * 1000, 1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 150);
         okxQueue.pauseFor(backoffMs);
         if (attempt >= maxRetries) return null;
         attempt++;
@@ -120,7 +138,7 @@ async function fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, maxRetries = 3
         }
         if (response.status >= 500 && attempt < maxRetries) {
           attempt++;
-          await sleep(800 * attempt);
+          await sleep(750 * attempt);
           continue;
         }
         return null;
@@ -152,44 +170,71 @@ async function fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, maxRetries = 3
   return null;
 }
 
-// OKX Toplu Ticker Endpoint (Önbellekli & Kuyruklu)
-app.get('/api/okx/tickers', async (req, res) => {
-  const instType = String(req.query.instType || 'SPOT').toUpperCase();
-  const cacheKey = `tickers_${instType}`;
+async function getSingleOkxTickerType(instType) {
+  const cleanType = String(instType || 'SWAP').toUpperCase();
+  const cacheKey = `tickers_${cleanType}`;
   const cached = okxMemoryCache.get(cacheKey);
 
   if (cached && Date.now() - cached.ts < OKX_TICKERS_TTL_MS) {
-    res.setHeader('X-Cache', 'HIT');
-    return res.json(cached.data);
+    return { payload: cached.data, cacheStatus: 'HIT' };
   }
 
+  if (inFlightOkxRequests.has(cacheKey)) {
+    const shared = await inFlightOkxRequests.get(cacheKey);
+    return { payload: shared, cacheStatus: 'SHARED' };
+  }
+
+  const promise = (async () => {
+    try {
+      const primaryUrl = `https://www.okx.com/api/v5/market/tickers?instType=${encodeURIComponent(cleanType)}`;
+      const fallbackUrl = `https://okx.com/api/v5/market/tickers?instType=${encodeURIComponent(cleanType)}`;
+      const data = await okxQueue.enqueue(() => fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, 3));
+
+      if (data && Array.isArray(data.data) && data.data.length > 0) {
+        okxMemoryCache.set(cacheKey, { ts: Date.now(), data });
+        return data;
+      }
+      return cached ? cached.data : { code: '0', data: [] };
+    } finally {
+      inFlightOkxRequests.delete(cacheKey);
+    }
+  })();
+
+  inFlightOkxRequests.set(cacheKey, promise);
+  const payload = await promise;
+  return { payload, cacheStatus: 'MISS' };
+}
+
+// OKX Toplu Ticker Endpoint (Önbellekli & Kuyruklu)
+app.get('/api/okx/tickers', async (req, res) => {
+  const instType = String(req.query.instType || 'SPOT').toUpperCase();
+
   try {
-    const primaryUrl = `https://okx.com/api/v5/market/tickers?instType=${encodeURIComponent(instType)}`;
-    const fallbackUrl = `https://www.okx.com/api/v5/market/tickers?instType=${encodeURIComponent(instType)}`;
-
-    const data = await okxQueue.enqueue(() => fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, 3));
-    if (data && Array.isArray(data.data)) {
-      okxMemoryCache.set(cacheKey, { ts: Date.now(), data });
-      res.setHeader('X-Cache', 'MISS');
-      return res.json(data);
+    if (instType === 'ALL') {
+      const [swapRes, spotRes] = await Promise.all([
+        getSingleOkxTickerType('SWAP'),
+        getSingleOkxTickerType('SPOT')
+      ]);
+      res.setHeader('X-Cache', swapRes.cacheStatus);
+      return res.json({
+        code: '0',
+        swap: Array.isArray(swapRes.payload?.data) ? swapRes.payload.data : [],
+        spot: Array.isArray(spotRes.payload?.data) ? spotRes.payload.data : []
+      });
     }
 
-    if (cached) {
-      res.setHeader('X-Cache', 'STALE');
-      return res.json(cached.data);
-    }
-
-    return res.status(502).json({ code: '502', msg: 'OKX tickers upstream unavailable', data: [] });
-  } catch (err) {
-    if (cached) return res.json(cached.data);
-    return res.status(500).json({ code: '500', msg: err.message, data: [] });
+    const { payload, cacheStatus } = await getSingleOkxTickerType(instType);
+    res.setHeader('X-Cache', cacheStatus);
+    return res.json(payload || { code: '0', data: [] });
+  } catch {
+    return res.json({ code: '0', data: [] });
   }
 });
 
 // OKX Mum (Candles) Endpoint (Önbellekli & Kuyruklu)
 app.get('/api/okx/candles', async (req, res) => {
-  const instId = String(req.query.instId || 'BTC-USDT').toUpperCase();
-  const bar = String(req.query.bar || '15m');
+  const instId = String(req.query.instId || 'BTC-USDT').trim().toUpperCase();
+  const bar = String(req.query.bar || '15m').trim();
   const limit = Math.min(300, Math.max(10, parseInt(String(req.query.limit || '150'), 10) || 150));
 
   const cacheKey = `candles_${instId}_${bar}_${limit}`;
@@ -200,34 +245,47 @@ app.get('/api/okx/candles', async (req, res) => {
     return res.json(cached.data);
   }
 
+  if (inFlightOkxRequests.has(cacheKey)) {
+    const shared = await inFlightOkxRequests.get(cacheKey);
+    res.setHeader('X-Cache', 'SHARED');
+    return res.json(shared);
+  }
+
+  const promise = (async () => {
+    try {
+      const queryStr = `instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${limit}`;
+      const primaryUrl = `https://www.okx.com/api/v5/market/candles?${queryStr}`;
+      const fallbackUrl = `https://okx.com/api/v5/market/candles?${queryStr}`;
+
+      const data = await okxQueue.enqueue(() => fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, 3));
+      if (data && Array.isArray(data.data) && data.data.length > 0) {
+        okxMemoryCache.set(cacheKey, { ts: Date.now(), data });
+        pruneCacheIfNeeded(okxMemoryCache, MAX_OKX_CACHE_ENTRIES);
+        return data;
+      }
+
+      return cached ? cached.data : { code: '0', data: [] };
+    } finally {
+      inFlightOkxRequests.delete(cacheKey);
+    }
+  })();
+
+  inFlightOkxRequests.set(cacheKey, promise);
+
   try {
-    const queryStr = `instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${limit}`;
-    const primaryUrl = `https://okx.com/api/v5/market/candles?${queryStr}`;
-    const fallbackUrl = `https://www.okx.com/api/v5/market/candles?${queryStr}`;
-
-    const data = await okxQueue.enqueue(() => fetchOkxUpstreamWithRetry(primaryUrl, fallbackUrl, 3));
-    if (data && Array.isArray(data.data)) {
-      okxMemoryCache.set(cacheKey, { ts: Date.now(), data });
-      res.setHeader('X-Cache', 'MISS');
-      return res.json(data);
-    }
-
-    if (cached) {
-      res.setHeader('X-Cache', 'STALE');
-      return res.json(cached.data);
-    }
-
-    return res.status(502).json({ code: '502', msg: 'OKX candles upstream unavailable', data: [] });
-  } catch (err) {
-    if (cached) return res.json(cached.data);
-    return res.status(500).json({ code: '500', msg: err.message, data: [] });
+    const result = await promise;
+    res.setHeader('X-Cache', cached ? 'STALE' : 'MISS');
+    return res.json(result);
+  } catch {
+    return res.json(cached ? cached.data : { code: '0', data: [] });
   }
 });
 
 // =============================================================================
-// 2. ABD HİSSE SENETLERİ (/api/stocks) ENDPOINT (ÖNBELLEKLİ)
+// 2. ABD HİSSE SENETLERİ (/api/stocks) ENDPOINT (ALPACA + YAHOO + ÖNBELLEK)
 // =============================================================================
 const stocksMemoryCache = new Map();
+const inFlightStocks = new Map();
 const STOCKS_CACHE_TTL_MS = 45 * 1000;
 
 app.get('/api/stocks', async (req, res) => {
@@ -241,73 +299,230 @@ app.get('/api/stocks', async (req, res) => {
     return res.json(cached.data);
   }
 
-  const interval = tf === '1d' ? '1d' : '15m';
-  const range = tf === '1d' ? '1y' : '1mo';
-  const urls = [
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`,
-    `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`
-  ];
+  if (inFlightStocks.has(cacheKey)) {
+    return res.json(await inFlightStocks.get(cacheKey));
+  }
 
-  for (const url of urls) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5500);
+  const promise = (async () => {
     try {
-      const response = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      const alpacaKey = process.env.ALPACA_KEY || '';
+      const alpacaSecret = process.env.ALPACA_SECRET || '';
+
+      if (alpacaKey && alpacaSecret) {
+        const tfMap = { '15m': '15Min', '1h': '1Hour', '1d': '1Day', '1w': '1Week', '1wk': '1Week' };
+        const alpacaTf = tfMap[tf] || '15Min';
+        const aUrl = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=${encodeURIComponent(alpacaTf)}&limit=300&feed=iex`;
+        const aRes = await fetch(aUrl, {
+          headers: {
+            'APCA-API-KEY-ID': alpacaKey,
+            'APCA-API-SECRET-KEY': alpacaSecret
+          }
+        });
+        if (aRes.ok) {
+          const aData = await aRes.json();
+          if (aData && Array.isArray(aData.bars) && aData.bars.length > 0) {
+            const bars = aData.bars.map((b) => ({
+              time: new Date(b.t).getTime(),
+              open: Number(b.o),
+              high: Number(b.h),
+              low: Number(b.l),
+              close: Number(b.c),
+              volume: Number(b.v || 0)
+            }));
+            stocksMemoryCache.set(cacheKey, { ts: Date.now(), data: bars });
+            return bars;
+          }
         }
-      });
-      clearTimeout(timer);
-      if (!response.ok) continue;
+      }
 
-      const json = await response.json();
-      const result = json?.chart?.result?.[0];
-      const timestamps = result?.timestamp;
-      const quote = result?.indicators?.quote?.[0];
+      const interval = tf === '1d' ? '1d' : '15m';
+      const range = tf === '1d' ? '1y' : '1mo';
+      const urls = [
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`,
+        `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${interval}&range=${range}&includePrePost=false`
+      ];
 
-      if (!Array.isArray(timestamps) || !quote) continue;
-
-      const bars = [];
-      for (let i = 0; i < timestamps.length; i++) {
-        const o = Number(quote.open?.[i]);
-        const h = Number(quote.high?.[i]);
-        const l = Number(quote.low?.[i]);
-        const c = Number(quote.close?.[i]);
-        const v = Number(quote.volume?.[i] || 0);
-        if (o > 0 && h > 0 && l > 0 && c > 0) {
-          bars.push({
-            time: Number(timestamps[i]) * 1000,
-            open: o,
-            high: h,
-            low: l,
-            close: c,
-            volume: v
+      for (const url of urls) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5500);
+        try {
+          const response = await fetch(url, {
+            signal: controller.signal,
+            headers: {
+              'Accept': 'application/json',
+              'User-Agent': BROWSER_UA
+            }
           });
+          clearTimeout(timer);
+          if (!response.ok) continue;
+
+          const json = await response.json();
+          const result = json?.chart?.result?.[0];
+          const timestamps = result?.timestamp;
+          const quote = result?.indicators?.quote?.[0];
+
+          if (!Array.isArray(timestamps) || !quote) continue;
+
+          const bars = [];
+          for (let i = 0; i < timestamps.length; i++) {
+            const o = Number(quote.open?.[i]);
+            const h = Number(quote.high?.[i]);
+            const l = Number(quote.low?.[i]);
+            const c = Number(quote.close?.[i]);
+            const v = Number(quote.volume?.[i] || 0);
+            if (o > 0 && h > 0 && l > 0 && c > 0) {
+              bars.push({
+                time: Number(timestamps[i]) * 1000,
+                open: o,
+                high: h,
+                low: l,
+                close: c,
+                volume: v
+              });
+            }
+          }
+
+          if (bars.length > 0) {
+            stocksMemoryCache.set(cacheKey, { ts: Date.now(), data: bars });
+            return bars;
+          }
+        } catch {
+          clearTimeout(timer);
         }
       }
 
-      if (bars.length > 0) {
-        stocksMemoryCache.set(cacheKey, { ts: Date.now(), data: bars });
-        res.setHeader('X-Cache', 'MISS');
-        return res.json(bars);
-      }
-    } catch {
-      clearTimeout(timer);
+      return cached ? cached.data : [];
+    } finally {
+      inFlightStocks.delete(cacheKey);
     }
-  }
+  })();
 
-  if (cached) {
-    res.setHeader('X-Cache', 'STALE');
-    return res.json(cached.data);
-  }
-
-  return res.status(502).json({ error: 'Stocks data unavailable', symbol, tf });
+  inFlightStocks.set(cacheKey, promise);
+  const bars = await promise;
+  res.setHeader('X-Cache', cached ? 'STALE' : 'MISS');
+  return res.json(bars);
 });
 
 // =============================================================================
-// 3. ANA SAYFA ROUTE'U (EN ÜSTTE KALMALI)
+// 3. DMCHARTS KARANLIK ARKA PLAN & TICKER KOMUT KÖPRÜSÜ (NATIVE DMCHARTS)
+// =============================================================================
+const DMCHARTS_INJECTED_BRIDGE = `
+<style id="chawies-dm-dark-guard">
+  html, body, #root, #app {
+    background-color: #0b0e14 !important;
+    color-scheme: dark;
+  }
+</style>
+<script>
+(function () {
+  if (window.__CHAWIES_DM_BRIDGE__) return;
+  window.__CHAWIES_DM_BRIDGE__ = true;
+
+  // DMCharts ilk açılışta açık tema beyazlığı göstermesin
+  try {
+    if (!localStorage.getItem('theme')) {
+      localStorage.setItem('theme', 'dark');
+    }
+  } catch (e) {}
+
+  var currentSym = new URLSearchParams(window.location.search).get('symbol') || 'OKX:BTCUSDT';
+  var currentRes = new URLSearchParams(window.location.search).get('interval') || '15';
+
+  function normalizeTickerForDm(rawSym) {
+    var s = String(rawSym || '').trim().toUpperCase();
+    if (!s) return '';
+    // OKX:XCYPHUSDT -> CYPH, OKX:BTCUSDT -> BTCUSDT
+    var withoutEx = s.indexOf(':') !== -1 ? s.split(':')[1] : s;
+    if (/^X[A-Z]{2,8}USDT$/.test(withoutEx)) {
+      return withoutEx.replace(/^X/, '').replace(/USDT$/, '');
+    }
+    return withoutEx;
+  }
+
+  function applySymbolToDmUi(sym) {
+    var targetTicker = normalizeTickerForDm(sym);
+    if (!targetTicker) return false;
+
+    // 1. Üst araç çubuğundaki aktif sembol butonunu bul ve tıkla
+    var buttons = Array.from(document.querySelectorAll('button'));
+    var symBtn = buttons.find(function (b) {
+      var r = b.getBoundingClientRect();
+      if (r.width < 30 || r.height < 16 || r.top < 0 || r.top > 60 || r.left > 320) return false;
+      var txt = (b.textContent || '').trim();
+      return /^[A-Z0-9._-]{2,18}(\\.P)?$/.test(txt) && txt !== 'Main' && txt !== 'Sor' && txt !== 'Ask';
+    });
+
+    if (!symBtn) return false;
+    symBtn.click();
+
+    setTimeout(function () {
+      var inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
+      var searchInput = inputs.find(function (inp) {
+        var r = inp.getBoundingClientRect();
+        return r.width > 80 && r.height > 16;
+      });
+      if (!searchInput) return;
+
+      var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      nativeSetter.call(searchInput, targetTicker);
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      searchInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+      setTimeout(function () {
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+      }, 180);
+    }, 80);
+
+    return true;
+  }
+
+  // index.html'in kullandığı standart tvWidget ve postMessage komutlarını dinle
+  var activeChartProxy = {
+    symbol: function () { return currentSym; },
+    resolution: function () { return currentRes; },
+    setSymbol: function (sym, cb) {
+      if (sym) {
+        currentSym = String(sym);
+        applySymbolToDmUi(currentSym);
+      }
+      if (typeof cb === 'function') setTimeout(cb, 50);
+    },
+    setResolution: function (res, cb) {
+      if (res) currentRes = String(res);
+      if (typeof cb === 'function') setTimeout(cb, 50);
+    },
+    onIntervalChanged: function () {
+      return { subscribe: function () {} };
+    },
+    onSymbolChanged: function () {
+      return { subscribe: function () {} };
+    }
+  };
+
+  window.tvWidget = {
+    onChartReady: function (cb) {
+      if (typeof cb === 'function') setTimeout(cb, 100);
+    },
+    activeChart: function () {
+      return activeChartProxy;
+    }
+  };
+
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || typeof d !== 'object') return;
+    var nextSym = d.symbol || (d.data && d.data.symbol);
+    if ((d.type === 'SET_SYMBOL' || d.name === 'set-symbol') && nextSym) {
+      currentSym = String(nextSym);
+      applySymbolToDmUi(currentSym);
+    }
+  });
+})();
+</script>
+`;
+
+// =============================================================================
+// 4. ANA SAYFA VE DMCHARTS /chart/* PROXY ROTALARI (302 DÖNGÜSÜZ)
 // =============================================================================
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
@@ -317,132 +532,100 @@ app.get('/index.html', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
-// =============================================================================
-// 4. ORİJİNAL TEMİZ DMCHARTS PROXY (302 & REDIRECT LOOP KORUMALI)
-// =============================================================================
-function handleProxyReq(proxyReq) {
-  if (!proxyReq || proxyReq.headersSent) return;
+// Cloudflare RUM telemetri isteklerini sessizce karşıla (konsol 404 kirliliğini önler)
+app.all('/cdn-cgi/*', (req, res) => {
+  res.status(204).end();
+});
 
-  // Render reverse-proxy forward başlıklarının yönlendirme döngüsü oluşturmasını engelle
-  proxyReq.removeHeader('x-forwarded-host');
-  proxyReq.removeHeader('x-forwarded-proto');
-  proxyReq.removeHeader('x-forwarded-for');
-  proxyReq.removeHeader('forwarded');
+// /chart (sonunda / olmadan) gelirse tek seferlik /chart/ yönlendirmesi yap
+app.get('/chart', (req, res) => {
+  const qs = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+  return res.redirect(302, `/chart/${qs}`);
+});
 
-  proxyReq.setHeader('Origin', 'https://dmcharts.com');
-  proxyReq.setHeader('Referer', 'https://dmcharts.com/');
-}
+// /chart/* isteklerini doğrudan https://dmcharts.com/chart/* adresine proxy et
+app.all('/chart/*', async (req, res) => {
+  const upstreamUrl = `${DM_CHARTS_ORIGIN}${req.originalUrl}`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
 
-function handleProxyRes(proxyRes, req) {
-  if (!proxyRes || !proxyRes.headers) return;
-
-  // Iframe engelleyici güvenlik başlıklarını kaldır
-  delete proxyRes.headers['x-frame-options'];
-  delete proxyRes.headers['content-security-policy'];
-  delete proxyRes.headers['content-security-policy-report-only'];
-
-  // Akıllı yönlendirme takibi: domain temizle, /chart/çiftlenmesini ve sonsuz döngüyü önle
-  if (proxyRes.headers.location) {
-    let location = String(proxyRes.headers.location).trim();
-
-    if (/^https?:\/\/(www\.)?dmcharts\.com/i.test(location)) {
-      location = location.replace(/^https?:\/\/(www\.)?dmcharts\.com/i, '');
-    }
-
-    if (!location || location === '/' || location === '/chart') {
-      location = '/chart/';
-    } else if (location.startsWith('/?')) {
-      location = `/chart${location}`;
-    }
-
-    // Aynı URL'ye tekrar yönlendirerek ERR_TOO_MANY_REDIRECTS oluşmasını engelle
-    const currentUrl = String(req?.originalUrl || req?.url || '');
-    if (location === currentUrl) {
-      delete proxyRes.headers['location'];
-    } else {
-      proxyRes.headers.location = location;
-    }
-  }
-}
-
-function handleProxyError(err, req, res) {
-  if (!res) return;
-  if (typeof res.status === 'function' && !res.headersSent) {
-    res.status(502).send('DMCharts proxy connection error');
-  } else if (typeof res.writeHead === 'function' && !res.headersSent) {
-    res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('DMCharts proxy connection error');
-  } else if (typeof res.destroy === 'function') {
-    res.destroy();
-  }
-}
-
-// http-proxy-middleware v2 ve v3 uyumlu sürüm tespiti
-function detectHpmV3() {
-  if (typeof hpm.legacyCreateProxyMiddleware === 'function') {
-    return true;
-  }
   try {
-    let dir = path.dirname(require.resolve('http-proxy-middleware'));
-    for (let i = 0; i < 4; i++) {
-      const pkgPath = path.join(dir, 'package.json');
-      if (fs.existsSync(pkgPath)) {
-        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-        if (pkg && pkg.name === 'http-proxy-middleware') {
-          return parseInt(String(pkg.version || '2').split('.')[0], 10) >= 3;
-        }
-      }
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  } catch {}
-  return false;
-}
-
-function buildDmProxyOptions(useV3Syntax) {
-  const options = {
-    target: 'https://dmcharts.com',
-    changeOrigin: true,
-    ws: true,
-    followRedirects: true,
-    secure: true,
-    cookieDomainRewrite: '',
-    pathRewrite: { '^/chart': '' }
-  };
-
-  if (useV3Syntax) {
-    options.on = {
-      proxyReq: handleProxyReq,
-      proxyRes: handleProxyRes,
-      error: handleProxyError
+    const headers = {
+      'User-Agent': req.headers['user-agent'] || BROWSER_UA,
+      'Accept': req.headers['accept'] || '*/*',
+      'Accept-Language': req.headers['accept-language'] || 'tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7',
+      'Origin': DM_CHARTS_ORIGIN,
+      'Referer': `${DM_CHARTS_ORIGIN}/chart/`
     };
-  } else {
-    options.onProxyReq = handleProxyReq;
-    options.onProxyRes = handleProxyRes;
-    options.onError = handleProxyError;
+
+    const fetchOptions = {
+      method: req.method,
+      headers,
+      redirect: 'follow',
+      signal: controller.signal
+    };
+
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0) {
+      fetchOptions.body = JSON.stringify(req.body);
+      headers['Content-Type'] = 'application/json';
+    }
+
+    const upstreamRes = await fetch(upstreamUrl, fetchOptions);
+    clearTimeout(timeout);
+
+    const contentType = upstreamRes.headers.get('content-type') || '';
+
+    // Iframe engelleyici başlıkları temizle
+    res.removeHeader('X-Frame-Options');
+    res.removeHeader('Content-Security-Policy');
+
+    if (contentType.includes('text/html')) {
+      let html = await upstreamRes.text();
+      if (html.includes('<head>')) {
+        html = html.replace('<head>', `<head>${DMCHARTS_INJECTED_BRIDGE}`);
+      } else {
+        html = `${DMCHARTS_INJECTED_BRIDGE}${html}`;
+      }
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.status(upstreamRes.status).send(html);
+    }
+
+    if (contentType) {
+      res.setHeader('Content-Type', contentType);
+    }
+    const cacheControl = upstreamRes.headers.get('cache-control');
+    if (cacheControl) {
+      res.setHeader('Cache-Control', cacheControl);
+    }
+
+    const buffer = Buffer.from(await upstreamRes.arrayBuffer());
+    return res.status(upstreamRes.status).send(buffer);
+  } catch (err) {
+    clearTimeout(timeout);
+    if (!res.headersSent) {
+      res.status(502).send('DMCharts upstream timeout');
+    }
   }
+});
 
-  return options;
-}
-
-const isHpmV3 = detectHpmV3();
-let dmProxy;
-try {
-  dmProxy = createProxyMiddleware(buildDmProxyOptions(isHpmV3));
-} catch {
-  dmProxy = createProxyMiddleware(buildDmProxyOptions(!isHpmV3));
-}
-
-// /chart ve kök alt varlıkları (JS/CSS/API/WS) için proxy
-app.use('/chart', dmProxy);
-app.use('/', dmProxy);
+// Statik dosyalar (varsa)
+app.use(express.static(__dirname));
 
 // HTTP & WebSocket sunucusunu başlat
 const server = http.createServer(app);
-if (dmProxy && typeof dmProxy.upgrade === 'function') {
-  server.on('upgrade', dmProxy.upgrade);
-}
+
+server.on('upgrade', (req, socket) => {
+  try {
+    socket.write(
+      'HTTP/1.1 503 Service Unavailable\r\n' +
+      'Connection: close\r\n' +
+      'Content-Type: text/plain\r\n' +
+      'Retry-After: 10\r\n\r\n' +
+      'Direct WebSocket stream active on client'
+    );
+    socket.destroy();
+  } catch {}
+});
 
 server.listen(PORT, () => {
   console.log(`CHAWIES PRO Terminal server running on port ${PORT}`);
