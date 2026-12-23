@@ -316,9 +316,9 @@ app.get('/index.html', (req, res) => {
 });
 
 // =============================================================================
-// 4. STANDART TEMİZ DMCHARTS PROXY (ERR_TOO_MANY_REDIRECTS KORUMALI)
+// 4. AKILLI YÖNLENDİRME TAKİPLİ DMCHARTS PROXY
 // =============================================================================
-function handleProxyReq(proxyReq, req) {
+function handleProxyReq(proxyReq) {
   // Reverse-proxy yönlendirme döngülerini tetikleyen forward başlıklarını temizle
   proxyReq.removeHeader('x-forwarded-host');
   proxyReq.removeHeader('x-forwarded-proto');
@@ -329,34 +329,25 @@ function handleProxyReq(proxyReq, req) {
   proxyReq.setHeader('Referer', 'https://dmcharts.com/');
 }
 
-function handleProxyRes(proxyRes, req) {
+function handleProxyRes(proxyRes) {
   // Iframe engelleyici güvenlik başlıklarını kaldır
   delete proxyRes.headers['x-frame-options'];
   delete proxyRes.headers['content-security-policy'];
   delete proxyRes.headers['content-security-policy-report-only'];
 
-  // Yönlendirme döngüsünü (ERR_TOO_MANY_REDIRECTS) engelle
+  // Yönlendirme (302/301) başlığını silmeden /chart önekiyle kendi yoluna uyarla
   if (proxyRes.headers.location) {
-    const rawLocation = String(proxyRes.headers.location).trim();
-    const strippedLocation = rawLocation.replace(/^https?:\/\/(www\.)?dmcharts\.com/i, '');
-    const normalizedPath = strippedLocation.split('?')[0].replace(/\/+$/, '') || '/';
-    const reqPath = String(req.originalUrl || req.url || '').split('?')[0].replace(/\/+$/, '') || '/';
+    let location = String(proxyRes.headers.location).trim();
 
-    const isRootOrChartLoop =
-      normalizedPath === '/' ||
-      normalizedPath === '/chart' ||
-      normalizedPath === reqPath ||
-      strippedLocation === '' ||
-      strippedLocation === '/' ||
-      strippedLocation.startsWith('/?');
-
-    if (isRootOrChartLoop) {
-      delete proxyRes.headers['location'];
-    } else if (/^https?:\/\/(www\.)?dmcharts\.com/i.test(rawLocation)) {
-      proxyRes.headers['location'] = strippedLocation.startsWith('/')
-        ? strippedLocation
-        : `/${strippedLocation}`;
+    if (/^https?:\/\/(www\.)?dmcharts\.com/i.test(location)) {
+      location = location.replace(/^https?:\/\/(www\.)?dmcharts\.com/i, '/chart');
     }
+
+    if (location === '/' || location === '/chart') {
+      location = '/chart/';
+    }
+
+    proxyRes.headers.location = location;
   }
 }
 
@@ -377,7 +368,7 @@ const dmProxyOptions = {
   target: 'https://dmcharts.com',
   changeOrigin: true,
   ws: true,
-  followRedirects: false,
+  followRedirects: true,
   secure: true,
   cookieDomainRewrite: '',
   pathRewrite: { '^/chart': '' }
