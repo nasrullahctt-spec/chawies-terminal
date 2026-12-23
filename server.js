@@ -331,15 +331,35 @@ app.get('/index.html', (req, res) => {
 // =============================================================================
 const INJECTED_CHART_WS_GUARD_SCRIPT = `
 <style id="chawies-anti-white-screen">
-  html, body {
+  html, body, #root {
     background-color: #0b0e14 !important;
     color-scheme: dark !important;
   }
 </style>
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 (function () {
   if (window.__CHART_WS_GUARD_INSTALLED__) return;
   window.__CHART_WS_GUARD_INSTALLED__ = true;
+
+  // İlk yüklemede 65 / 65m gibi DMCharts'ın 65h/4s olarak yanlış yorumladığı interval değerlerini düzelt
+  try {
+    var initUrl = new URL(window.location.href);
+    var rawInitInt = initUrl.searchParams.get('interval') || initUrl.searchParams.get('resolution');
+    if (rawInitInt) {
+      var upInt = String(rawInitInt).trim().toUpperCase();
+      var mappedInitInt = null;
+      if (upInt === '65' || upInt === '65M' || upInt === '60' || upInt === '60M') mappedInitInt = '1h';
+      else if (upInt === '15' || upInt === '15M') mappedInitInt = '15m';
+      else if (upInt === '5' || upInt === '5M') mappedInitInt = '5m';
+      else if (upInt === '240' || upInt === '4H') mappedInitInt = '4h';
+      if (mappedInitInt) {
+        if (initUrl.searchParams.has('interval')) initUrl.searchParams.set('interval', mappedInitInt);
+        if (initUrl.searchParams.has('resolution')) initUrl.searchParams.set('resolution', mappedInitInt);
+        window.history.replaceState(null, '', initUrl.toString());
+      }
+    }
+  } catch (e) {}
 
   // 1. WebSocket Reconnect & Endpoint Guard
   var NativeWS = window.WebSocket;
@@ -456,7 +476,170 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
     window.WebSocket = SafeChartWS;
   }
 
-  // 2. DMCharts Komut Köprüsü (Sayfa Yenilemeden Anında Ticker Değiştirme)
+  // 2. Beyaz Ekran Engelleyici (Chart Pane Arka Planını Her Zaman Karanlık Tutar)
+  function paintWhiteContainersDark() {
+    try {
+      if (document.body && window.getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)') {
+        document.body.style.setProperty('background-color', '#0b0e14', 'important');
+      }
+      var nodes = document.querySelectorAll('div, main, section');
+      for (var i = 0; i < nodes.length; i++) {
+        var el = nodes[i];
+        var rect = el.getBoundingClientRect();
+        if (rect.width < 180 || rect.height < 140) continue;
+        var bg = window.getComputedStyle(el).backgroundColor;
+        if (bg === 'rgb(255, 255, 255)' || bg === 'rgb(248, 250, 252)' || bg === 'rgb(241, 245, 249)') {
+          el.style.setProperty('background-color', '#0b0e14', 'important');
+        }
+      }
+    } catch (e) {}
+  }
+
+  // 3. OKX Tokenize Hisse & Desteklenmeyen Semboller İçin Kesintisiz Mum Katmanı
+  var fallbackOverlay = {
+    el: null,
+    chart: null,
+    candleSeries: null,
+    ema10Series: null,
+    ema20Series: null,
+    legendEl: null,
+    activeSymbol: '',
+    activeTimer: null
+  };
+
+  function hideFallbackOverlay() {
+    if (fallbackOverlay.el) {
+      fallbackOverlay.el.style.display = 'none';
+    }
+  }
+
+  function mapResToOkxBar(res) {
+    var r = String(res || '15').toUpperCase();
+    if (r === '1' || r === '1M') return '1m';
+    if (r === '3' || r === '3M') return '3m';
+    if (r === '5' || r === '5M') return '5m';
+    if (r === '15' || r === '15M') return '15m';
+    if (r === '30' || r === '30M') return '30m';
+    if (r === '60' || r === '65' || r === '60M' || r === '65M' || r === '1H') return '1H';
+    if (r === '90' || r === '120' || r === '2H') return '2H';
+    if (r === '240' || r === '300' || r === '4H') return '4H';
+    if (r === '1D' || r === 'D') return '1Dutc';
+    if (r === '1W' || r === 'W') return '1Wutc';
+    return '1H';
+  }
+
+  function resolveOkxInstId(rawSym) {
+    var clean = String(rawSym || 'OKX:BTCUSDT').toUpperCase();
+    if (clean.indexOf(':') !== -1) clean = clean.split(':')[1];
+    clean = clean.replace(/\.P$/, '');
+    if (clean.indexOf('-') !== -1) return clean;
+    if (clean.endsWith('USDT')) return clean.replace(/USDT$/, '-USDT');
+    return clean + '-USDT';
+  }
+
+  function calcEMA(bars, period) {
+    if (!bars.length) return [];
+    var k = 2 / (period + 1);
+    var out = [{ time: bars[0].time, value: bars[0].close }];
+    for (var i = 1; i < bars.length; i++) {
+      out.push({ time: bars[i].time, value: bars[i].close * k + out[i - 1].value * (1 - k) });
+    }
+    return out;
+  }
+
+  async function showFallbackChartForSymbol(rawSym, rawRes) {
+    if (!window.LightweightCharts || !document.body) return;
+
+    if (!fallbackOverlay.el) {
+      var wrap = document.createElement('div');
+      wrap.id = 'chawies-native-candle-overlay';
+      wrap.style.cssText = 'position:fixed;top:42px;left:44px;right:44px;bottom:30px;z-index:25;background:#0b0e14;display:none;flex-direction:column;';
+
+      var legend = document.createElement('div');
+      legend.style.cssText = 'position:absolute;top:8px;left:12px;z-index:30;font-family:JetBrains Mono,monospace;font-size:11px;color:#d1d4dc;background:rgba(11,14,20,0.82);padding:4px 8px;border:1px solid #1e2433;border-radius:3px;pointer-events:none;';
+      wrap.appendChild(legend);
+
+      var canvasHost = document.createElement('div');
+      canvasHost.style.cssText = 'width:100%;height:100%;';
+      wrap.appendChild(canvasHost);
+      document.body.appendChild(wrap);
+
+      var chart = window.LightweightCharts.createChart(canvasHost, {
+        layout: { background: { type: 'solid', color: '#0b0e14' }, textColor: '#848e9c' },
+        grid: { vertLines: { color: '#151a26' }, horzLines: { color: '#151a26' } },
+        crosshair: { mode: window.LightweightCharts.CrosshairMode.Normal },
+        rightPriceScale: { borderColor: '#1e2433' },
+        timeScale: { borderColor: '#1e2433', timeVisible: true, secondsVisible: false }
+      });
+
+      var candleSeries = chart.addCandlestickSeries({
+        upColor: '#089981', downColor: '#f23645',
+        borderUpColor: '#089981', borderDownColor: '#f23645',
+        wickUpColor: '#089981', wickDownColor: '#f23645'
+      });
+      var ema10Series = chart.addLineSeries({ color: '#2962ff', lineWidth: 1.5, priceLineVisible: false });
+      var ema20Series = chart.addLineSeries({ color: '#f59e0b', lineWidth: 1.5, priceLineVisible: false });
+
+      window.addEventListener('resize', function () {
+        if (wrap.style.display !== 'none') {
+          chart.applyOptions({ width: canvasHost.clientWidth, height: canvasHost.clientHeight });
+        }
+      });
+
+      fallbackOverlay.el = wrap;
+      fallbackOverlay.chart = chart;
+      fallbackOverlay.candleSeries = candleSeries;
+      fallbackOverlay.ema10Series = ema10Series;
+      fallbackOverlay.ema20Series = ema20Series;
+      fallbackOverlay.legendEl = legend;
+    }
+
+    fallbackOverlay.el.style.display = 'flex';
+    fallbackOverlay.activeSymbol = rawSym;
+    fallbackOverlay.legendEl.textContent = rawSym + ' · Yükleniyor...';
+    fallbackOverlay.chart.applyOptions({
+      width: fallbackOverlay.el.clientWidth || (window.innerWidth - 88),
+      height: fallbackOverlay.el.clientHeight || (window.innerHeight - 72)
+    });
+
+    try {
+      var bars = [];
+      var isPureStock = /^(NASDAQ|NYSE|AMEX):/i.test(rawSym);
+      if (isPureStock) {
+        var stTicker = rawSym.split(':')[1].replace(/\.P$/i, '');
+        var stTf = (String(rawRes).toUpperCase() === '1D' || String(rawRes).toUpperCase() === '1W') ? '1d' : '15m';
+        var sr = await fetch('/api/stocks?symbol=' + encodeURIComponent(stTicker) + '&tf=' + stTf);
+        var sArr = await sr.json();
+        bars = (sArr || []).map(function (b) {
+          return { time: Math.floor(b.time / 1000), open: b.open, high: b.high, low: b.low, close: b.close };
+        });
+      } else {
+        var instId = resolveOkxInstId(rawSym);
+        var okxBar = mapResToOkxBar(rawRes);
+        var r = await fetch('/api/okx/candles?instId=' + encodeURIComponent(instId) + '&bar=' + encodeURIComponent(okxBar) + '&limit=200');
+        var j = await r.json();
+        var raw = (j && Array.isArray(j.data)) ? j.data.slice().reverse() : [];
+        bars = raw.map(function (row) {
+          return { time: Math.floor(Number(row[0]) / 1000), open: Number(row[1]), high: Number(row[2]), low: Number(row[3]), close: Number(row[4]) };
+        });
+      }
+
+      if (bars.length > 0 && fallbackOverlay.activeSymbol === rawSym) {
+        fallbackOverlay.candleSeries.setData(bars);
+        fallbackOverlay.ema10Series.setData(calcEMA(bars, 10));
+        fallbackOverlay.ema20Series.setData(calcEMA(bars, 20));
+        fallbackOverlay.chart.timeScale().fitContent();
+        var last = bars[bars.length - 1];
+        var chgColor = last.close >= last.open ? '#089981' : '#f23645';
+        fallbackOverlay.legendEl.innerHTML =
+          '<span style="color:#ffffff;font-weight:800;">' + rawSym + '</span> · ' +
+          'O: ' + last.open + ' · H: ' + last.high + ' · L: ' + last.low +
+          ' · C: <span style="color:' + chgColor + ';font-weight:800;">' + last.close + '</span>';
+      }
+    } catch (e) {}
+  }
+
+  // 4. DMCharts Komut Köprüsü (Sayfa Yenilemeden Anında Ticker Değiştirme)
   var params = new URLSearchParams(window.location.search || '');
   var state = {
     symbol: params.get('symbol') || 'OKX:BTCUSDT',
@@ -475,7 +658,7 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
 
   function parseSymbolCandidates(rawSym) {
     var s = String(rawSym || '').trim().toUpperCase();
-    if (!s) return { exchange: '', ticker: 'BTCUSDT', fallbackTicker: '' };
+    if (!s) return { exchange: '', ticker: 'BTCUSDT', fallbackTicker: '', isOkxTokenizedStock: false };
     var exchange = '';
     var ticker = s;
     if (s.indexOf(':') !== -1) {
@@ -485,12 +668,18 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
     }
     ticker = ticker.replace('-', '');
     var fallbackTicker = '';
-    // OKX tokenize hisse senetleri (örn: XCYPHUSDT -> CYPH, XPANWUSDT -> PANW)
-    var tokMatch = ticker.match(/^X([A-Z]{2,6})USDT(?:\.P)?$/);
+    // OKX tokenize hisse senetleri (örn: XCYPHUSDT -> CYPH, XMINIMAXUSDT -> MINIMAX)
+    var tokMatch = ticker.match(/^X([A-Z0-9]{2,10})USDT(?:\.P)?$/);
+    var isOkxTokenizedStock = Boolean(tokMatch);
     if (tokMatch) {
       fallbackTicker = tokMatch[1];
     }
-    return { exchange: exchange, ticker: ticker, fallbackTicker: fallbackTicker };
+    return {
+      exchange: exchange,
+      ticker: ticker,
+      fallbackTicker: fallbackTicker,
+      isOkxTokenizedStock: isOkxTokenizedStock
+    };
   }
 
   function normalizeIntervalForDm(rawInt) {
@@ -524,11 +713,11 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
   }
 
   function findVisibleSearchInput() {
-    var inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
+    var inputs = Array.from(document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])'));
     for (var i = 0; i < inputs.length; i++) {
       var inp = inputs[i];
       var rect = inp.getBoundingClientRect();
-      if (rect.width > 120 && rect.height > 18 && rect.top >= 0 && rect.top < window.innerHeight * 0.6) {
+      if (rect.width > 120 && rect.height > 18 && rect.top >= 0 && rect.top < window.innerHeight * 0.65) {
         return inp;
       }
     }
@@ -537,38 +726,43 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
 
   function findSymbolTriggerButton() {
     var btns = Array.from(document.querySelectorAll('button'));
-    // Üst araç çubuğundaki (y < 95px) mevcut parite butonunu bul
-    for (var i = 0; i < btns.length; i++) {
-      var b = btns[i];
+    // Iframe içindeki üst araç çubuğu y = 0..56px arasındadır
+    var toolbarBtns = btns.filter(function (b) {
       var rect = b.getBoundingClientRect();
-      if (rect.top < 30 || rect.top > 95 || rect.width < 36 || rect.height < 18) continue;
+      return rect.top >= 0 && rect.top <= 56 && rect.left >= 24 && rect.left <= 340 && rect.width >= 38 && rect.height >= 18;
+    });
+
+    for (var i = 0; i < toolbarBtns.length; i++) {
+      var b = toolbarBtns[i];
       var txt = (b.textContent || '').trim();
-      if (!txt || txt.length > 24) continue;
-      if (/^(Main|Sor|Ask|Save|Kaydet|Adsız|1m|3m|5m|15m|30m|1h|2h|4h|65h|1D|1W)$/i.test(txt)) continue;
-      if (/^[A-Z0-9._-]{2,18}$/i.test(txt)) {
+      if (!txt || txt.length > 26) continue;
+      if (/^(Main|Sor|Ask|Save|Kaydet|Adsız|1s|4s|1m|3m|5m|15m|30m|45m|1h|2h|4h|65h|1D|1W|1M)$/i.test(txt)) continue;
+      if (/^[A-Z0-9._-]{2,20}$/i.test(txt)) {
         return b;
       }
     }
-    return null;
+
+    return toolbarBtns[0] || null;
   }
 
   function clickBestSearchResult(ticker, exchange) {
     var cleanTicker = ticker.replace(/\.P$/i, '').toUpperCase();
-    var candidates = Array.from(document.querySelectorAll('[role="option"], [role="row"], tr, li, div[class*="row"], div[class*="item"], button'));
+    var candidates = Array.from(document.querySelectorAll('[role="option"], [role="row"], tr, li, div, button'));
     var bestEl = null;
     var bestScore = -1;
 
     for (var i = 0; i < candidates.length; i++) {
       var el = candidates[i];
       var rect = el.getBoundingClientRect();
-      if (rect.top < 90 || rect.height < 22 || rect.height > 72 || rect.width < 180) continue;
+      if (rect.top < 60 || rect.height < 22 || rect.height > 74 || rect.width < 180) continue;
       var txt = (el.textContent || '').toUpperCase();
-      if (!txt || txt.length > 160) continue;
+      if (!txt || txt.length > 180) continue;
       if (txt.indexOf(cleanTicker) === -1) continue;
 
       var score = 10;
       if (exchange && txt.indexOf(exchange) !== -1) score += 25;
       if (txt.indexOf('OKX') !== -1) score += 10;
+      if (txt.indexOf('NASDAQ') !== -1 || txt.indexOf('NYSE') !== -1) score += 8;
       if (txt.indexOf(ticker) !== -1) score += 8;
       if (score > bestScore) {
         bestScore = score;
@@ -584,15 +778,15 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
   }
 
   function ensureDmDarkTheme() {
+    paintWhiteContainersDark();
     try {
-      // Beyaz tema aktifse karanlık temaya geçir
       var bodyBg = window.getComputedStyle(document.body).backgroundColor;
       if (bodyBg === 'rgb(255, 255, 255)') {
         var btns = Array.from(document.querySelectorAll('button'));
         for (var i = 0; i < btns.length; i++) {
           var b = btns[i];
           var rect = b.getBoundingClientRect();
-          if (rect.top >= 30 && rect.top <= 95 && rect.left > window.innerWidth * 0.65) {
+          if (rect.top >= 0 && rect.top <= 56 && rect.left > window.innerWidth * 0.6) {
             var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase();
             if (label.indexOf('dark') !== -1 || label.indexOf('theme') !== -1 || label.indexOf('light') !== -1) {
               b.click();
@@ -612,44 +806,60 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
     state.busy = true;
 
     try {
+      var effectiveSymbol = nextSymbol || state.symbol;
+      var effectiveRes = nextResolution || state.resolution;
+
       if (nextSymbol) {
         state.symbol = nextSymbol;
         var parsed = parseSymbolCandidates(nextSymbol);
-        var searchInput = findVisibleSearchInput();
 
+        // OKX tokenize hisse senetleri (XMINIMAX-USDT, XCYPH-USDT vb.) DMCharts'ta bulunmuyorsa
+        // önce DMCharts'ta karşılığı var mı kontrol et, yoksa doğrudan OKX mum katmanını aç
+        var searchInput = findVisibleSearchInput();
         if (!searchInput) {
           var symBtn = findSymbolTriggerButton();
           if (symBtn) {
             symBtn.click();
-            await sleepMs(140);
+            await sleepMs(130);
             searchInput = findVisibleSearchInput();
           }
         }
 
+        var picked = false;
         if (searchInput) {
           searchInput.focus();
           var query1 = parsed.exchange ? (parsed.exchange + ':' + parsed.ticker) : parsed.ticker;
           setReactInputValue(searchInput, query1);
-          await sleepMs(240);
+          await sleepMs(220);
 
-          var picked = clickBestSearchResult(parsed.ticker, parsed.exchange);
+          picked = clickBestSearchResult(parsed.ticker, parsed.exchange);
           if (!picked && parsed.exchange) {
             setReactInputValue(searchInput, parsed.ticker);
-            await sleepMs(220);
+            await sleepMs(200);
             picked = clickBestSearchResult(parsed.ticker, parsed.exchange);
           }
           if (!picked && parsed.fallbackTicker) {
             setReactInputValue(searchInput, parsed.fallbackTicker);
-            await sleepMs(240);
+            await sleepMs(220);
             picked = clickBestSearchResult(parsed.fallbackTicker, '');
           }
-          if (!picked) {
+
+          if (!picked && !parsed.isOkxTokenizedStock) {
             searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+            picked = true;
           }
-          await sleepMs(120);
+
+          await sleepMs(100);
           if (findVisibleSearchInput()) {
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
           }
+        }
+
+        if (picked) {
+          hideFallbackOverlay();
+        } else {
+          // DMCharts'ta bu ticker yoksa (örn. OKX XMINIMAX-USDT), beyaz ekran yerine gerçek OKX mumlarını göster
+          await showFallbackChartForSymbol(effectiveSymbol, effectiveRes);
         }
 
         state.symbolListeners.forEach(function (fn) { try { fn(nextSymbol); } catch (e) {} });
@@ -657,22 +867,26 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
 
       if (nextResolution) {
         state.resolution = String(nextResolution);
-        var dmTf = normalizeIntervalForDm(nextResolution);
-        if (dmTf) {
-          var btns = Array.from(document.querySelectorAll('button'));
-          var tfBtn = btns.find(function (b) {
-            var r = b.getBoundingClientRect();
-            return r.top >= 30 && r.top <= 95 && /^(\d+[mhdw]|65h|1D|1W|1M)$/i.test((b.textContent || '').trim());
-          });
-          if (tfBtn && (tfBtn.textContent || '').trim().toLowerCase() !== dmTf.toLowerCase()) {
-            tfBtn.click();
-            await sleepMs(120);
-            var menuItems = Array.from(document.querySelectorAll('button, [role="menuitem"], [role="option"], div'));
-            var targetItem = menuItems.find(function (el) {
-              var r = el.getBoundingClientRect();
-              return r.top > 75 && r.height > 18 && r.height < 48 && (el.textContent || '').trim().toLowerCase() === dmTf.toLowerCase();
+        if (fallbackOverlay.el && fallbackOverlay.el.style.display !== 'none') {
+          await showFallbackChartForSymbol(effectiveSymbol, effectiveRes);
+        } else {
+          var dmTf = normalizeIntervalForDm(nextResolution);
+          if (dmTf) {
+            var btns = Array.from(document.querySelectorAll('button'));
+            var tfBtn = btns.find(function (b) {
+              var r = b.getBoundingClientRect();
+              return r.top >= 0 && r.top <= 56 && /^(\d+[smhdw]|65h|1D|1W|1M)$/i.test((b.textContent || '').trim());
             });
-            if (targetItem) targetItem.click();
+            if (tfBtn && (tfBtn.textContent || '').trim().toLowerCase() !== dmTf.toLowerCase()) {
+              tfBtn.click();
+              await sleepMs(110);
+              var menuItems = Array.from(document.querySelectorAll('button, [role="menuitem"], [role="option"], div'));
+              var targetItem = menuItems.find(function (el) {
+                var r = el.getBoundingClientRect();
+                return r.top > 36 && r.height > 18 && r.height < 48 && (el.textContent || '').trim().toLowerCase() === dmTf.toLowerCase();
+              });
+              if (targetItem) targetItem.click();
+            }
           }
         }
         state.intervalListeners.forEach(function (fn) { try { fn(String(nextResolution)); } catch (e) {} });
@@ -742,12 +956,15 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
     }
   });
 
-  // DMCharts arayüzü mount olduğunda köprüyü hazır işaretle ve gerekirse URL sembolünü uygula
+  // Sürekli beyaz arka plan tarayıcısı ve başlangıç senkronizasyonu
+  setInterval(paintWhiteContainersDark, 400);
+
   var bootChecks = 0;
   var bootTimer = setInterval(function () {
     bootChecks++;
+    paintWhiteContainersDark();
     var symBtn = findSymbolTriggerButton();
-    if (symBtn || bootChecks > 25) {
+    if (symBtn || bootChecks > 20) {
       clearInterval(bootTimer);
       state.ready = true;
       ensureDmDarkTheme();
@@ -759,15 +976,13 @@ const INJECTED_CHART_WS_GUARD_SCRIPT = `
         window.parent.postMessage({ type: 'CHART_READY', symbol: state.symbol }, '*');
       } catch (e) {}
 
-      // İlk açılışta tokenize hisse (X...USDT) geldiyse ve grafik boşsa dayanak hisseye geç
+      // İlk yüklenen sembol OKX tokenize hisse ise (XMINIMAX-USDT vb.) DMCharts'ta arat veya OKX mumlarını aç
       var initialParsed = parseSymbolCandidates(state.symbol);
-      if (initialParsed.fallbackTicker) {
-        setTimeout(function () {
-          executeChartCommand(initialParsed.fallbackTicker, state.resolution);
-        }, 600);
+      if (initialParsed.isOkxTokenizedStock) {
+        executeChartCommand(state.symbol, state.resolution);
       }
     }
-  }, 200);
+  }, 180);
 })();
 </script>
 `;
@@ -1123,6 +1338,11 @@ async function handleChartRoute(req, res) {
 
 app.all('/chart', handleChartRoute);
 app.all('/chart/*', handleChartRoute);
+
+// Cloudflare RUM 404 konsol gürültüsünü önle
+app.all('/cdn-cgi/*', (req, res) => {
+  res.status(204).end();
+});
 
 // Yerel statik dosyalar (varsa)
 app.use(express.static(path.join(__dirname, 'public'), { index: false }));
