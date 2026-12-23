@@ -47,7 +47,10 @@ async function safeOkxFetch(url, ttlMs) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const res = await fetch(url, {
-          headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' }
+          headers: {
+            'User-Agent': 'Mozilla/5.0',
+            'Accept': 'application/json'
+          }
         });
         if (res.status === 429) {
           await new Promise((r) => setTimeout(r, 1200 * (attempt + 1)));
@@ -76,24 +79,29 @@ async function safeOkxFetch(url, ttlMs) {
 }
 
 // =========================================================================
-// 2. OKX TICKERS & CANDLES ENDPOINT'LERİ
+// 2. OKX TICKERS & CANDLES ENDPOINT'LERİ (TAM AÇIK URL'LER)
 // =========================================================================
 app.get('/api/okx/tickers', async (req, res) => {
   const instType = (req.query.instType || 'SWAP').toUpperCase();
   if (instType === 'ALL') {
     const [swap, spot] = await Promise.all([
-      safeOkxFetch('https://okx.com', 20000),
-      safeOkxFetch('https://okx.com', 20000)
+      safeOkxFetch('https://www.okx.com/api/v5/market/tickers?instType=SWAP', 20000),
+      safeOkxFetch('https://www.okx.com/api/v5/market/tickers?instType=SPOT', 20000)
     ]);
-    return res.json({ code: '0', swap: swap?.data || [], spot: spot?.data || [] });
+    return res.json({
+      code: '0',
+      swap: swap?.data || [],
+      spot: spot?.data || []
+    });
   }
-  const data = await safeOkxFetch(`https://okx.com{encodeURIComponent(instType)}`, 20000);
+  const url = `https://www.okx.com/api/v5/market/tickers?instType=${encodeURIComponent(instType)}`;
+  const data = await safeOkxFetch(url, 20000);
   res.json(data);
 });
 
 app.get('/api/okx/candles', async (req, res) => {
   const { instId = 'BTC-USDT', bar = '15m', limit = '160' } = req.query;
-  const url = `https://okx.com{encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${encodeURIComponent(limit)}`;
+  const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${encodeURIComponent(limit)}`;
   const data = await safeOkxFetch(url, 90000);
   res.json(data);
 });
@@ -111,28 +119,41 @@ app.get('/api/stocks', async (req, res) => {
     if (alpacaKey && alpacaSecret) {
       const tfMap = { '15m': '15Min', '1d': '1Day', '1wk': '1Week' };
       const start = new Date(Date.now() - (tf === '15m' ? 45 : 750) * 86400000).toISOString();
-      const url = `https://alpaca.markets{encodeURIComponent(symbol)}/bars?timeframe=${tfMap[tf] || '15Min'}&start=${start}&limit=1000&feed=iex`;
+      const url = `https://data.alpaca.markets/v2/stocks/${encodeURIComponent(symbol)}/bars?timeframe=${tfMap[tf] || '15Min'}&start=${start}&limit=1000&feed=iex`;
       const r = await fetch(url, {
-        headers: { 'APCA-API-KEY-ID': alpacaKey, 'APCA-API-SECRET-KEY': alpacaSecret }
+        headers: {
+          'APCA-API-KEY-ID': alpacaKey,
+          'APCA-API-SECRET-KEY': alpacaSecret
+        }
       });
       const d = await r.json();
       if (d && Array.isArray(d.bars)) {
-        return res.json(d.bars.map(b => ({
-          time: new Date(b.t).getTime(), open: b.o, high: b.h, low: b.l, close: b.c, volume: b.v
+        return res.json(d.bars.map((b) => ({
+          time: new Date(b.t).getTime(),
+          open: b.o,
+          high: b.h,
+          low: b.l,
+          close: b.c,
+          volume: b.v
         })));
       }
     }
 
     const range = tf === '15m' ? '60d' : '2y';
-    const yUrl = `https://yahoo.com{encodeURIComponent(symbol)}?interval=${encodeURIComponent(tf)}&range=${range}`;
+    const yUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(tf)}&range=${range}`;
     const yr = await fetch(yUrl, { headers: { 'User-Agent': 'Mozilla/5.0' } });
     const yd = await yr.json();
     const result = yd?.chart?.result?.[0];
     if (!result || !result.timestamp) return res.json([]);
     const q = result.indicators.quote[0];
     const candles = result.timestamp.map((t, i) => ({
-      time: t * 1000, open: q.open[i], high: q.high[i], low: q.low[i], close: q.close[i], volume: q.volume[i]
-    })).filter(c => c.close !== null && c.close !== undefined);
+      time: t * 1000,
+      open: q.open[i],
+      high: q.high[i],
+      low: q.low[i],
+      close: q.close[i],
+      volume: q.volume[i]
+    })).filter((c) => c.close !== null && c.close !== undefined);
     res.json(candles);
   } catch {
     res.json([]);
@@ -140,12 +161,13 @@ app.get('/api/stocks', async (req, res) => {
 });
 
 // =========================================================================
-// 4. ORİJİNAL DMCHARTS PROXY YAPISI (BİREBİR KORUNDU)
+// 4. ORİJİNAL DMCHARTS PROXY YAPISI (WEBSOCKET UPGRADE DESTEKLİ)
 // =========================================================================
 const dmProxy = createProxyMiddleware({
   target: 'https://dmcharts.com',
   changeOrigin: true,
-  cookieDomainRewrite: "",
+  ws: true,
+  cookieDomainRewrite: '',
   followRedirects: true,
   pathRewrite: { '^/chart': '' },
   onProxyRes: function (proxyRes) {
@@ -162,4 +184,5 @@ app.use('/chart', dmProxy);
 app.use('/', dmProxy);
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log('Sunucu calisiyor'));
+const server = app.listen(PORT, () => console.log(`Sunucu ${PORT} portunda calisiyor`));
+server.on('upgrade', dmProxy.upgrade);
