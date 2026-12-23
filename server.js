@@ -1,7 +1,9 @@
 const express = require('express');
 const http = require('http');
 const path = require('path');
-const { createProxyMiddleware } = require('http-proxy-middleware');
+const fs = require('fs');
+const hpm = require('http-proxy-middleware');
+const { createProxyMiddleware } = hpm;
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -316,9 +318,11 @@ app.get('/index.html', (req, res) => {
 });
 
 // =============================================================================
-// 4. AKILLI YÖNLENDİRME TAKİPLİ DMCHARTS PROXY
+// 4. AKILLI YÖNLENDİRME TAKİPLİ DMCHARTS PROXY (HPM v2 & v3 UYUMLU)
 // =============================================================================
 function handleProxyReq(proxyReq) {
+  if (!proxyReq || proxyReq.headersSent) return;
+
   // Reverse-proxy yönlendirme döngülerini tetikleyen forward başlıklarını temizle
   proxyReq.removeHeader('x-forwarded-host');
   proxyReq.removeHeader('x-forwarded-proto');
@@ -330,12 +334,14 @@ function handleProxyReq(proxyReq) {
 }
 
 function handleProxyRes(proxyRes) {
+  if (!proxyRes || !proxyRes.headers) return;
+
   // Iframe engelleyici güvenlik başlıklarını kaldır
   delete proxyRes.headers['x-frame-options'];
   delete proxyRes.headers['content-security-policy'];
   delete proxyRes.headers['content-security-policy-report-only'];
 
-  // Yönlendirme (302/301) başlığını silmeden /chart önekiyle kendi yoluna uyarla
+  // Location başlığını silmeden /chart önekiyle kendi yoluna çevir
   if (proxyRes.headers.location) {
     let location = String(proxyRes.headers.location).trim();
 
@@ -352,41 +358,79 @@ function handleProxyRes(proxyRes) {
 }
 
 function handleProxyError(err, req, res) {
-  if (res && !res.headersSent) {
-    res.status(502).send('DMCharts proxy connection error');
+  if (!res) return;
+  if (typeof res.status === 'function') {
+    if (!res.headersSent) {
+      res.status(502).send('DMCharts proxy connection error');
+    }
+  } else if (typeof res.writeHead === 'function') {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('DMCharts proxy connection error');
+    }
+  } else if (typeof res.destroy === 'function') {
+    res.destroy();
   }
 }
 
-// http-proxy-middleware v2 ve v3 uyumluluğu
-let hpmMajorVersion = 2;
-try {
-  const hpmPkg = require('http-proxy-middleware/package.json');
-  hpmMajorVersion = parseInt(String(hpmPkg.version || '2').split('.')[0], 10) || 2;
-} catch {}
-
-const dmProxyOptions = {
-  target: 'https://dmcharts.com',
-  changeOrigin: true,
-  ws: true,
-  followRedirects: true,
-  secure: true,
-  cookieDomainRewrite: '',
-  pathRewrite: { '^/chart': '' }
-};
-
-if (hpmMajorVersion >= 3) {
-  dmProxyOptions.on = {
-    proxyReq: handleProxyReq,
-    proxyRes: handleProxyRes,
-    error: handleProxyError
-  };
-} else {
-  dmProxyOptions.onProxyReq = handleProxyReq;
-  dmProxyOptions.onProxyRes = handleProxyRes;
-  dmProxyOptions.onError = handleProxyError;
+// http-proxy-middleware v3 "exports" alanı package.json require'ını engellediği için
+// hem export imzasını hem dosya sistemindeki package.json sürümünü güvenli kontrol et
+function detectHpmV3() {
+  if (typeof hpm.legacyCreateProxyMiddleware === 'function') {
+    return true;
+  }
+  try {
+    let dir = path.dirname(require.resolve('http-proxy-middleware'));
+    for (let i = 0; i < 4; i++) {
+      const pkgPath = path.join(dir, 'package.json');
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        if (pkg && pkg.name === 'http-proxy-middleware') {
+          const major = parseInt(String(pkg.version || '2').split('.')[0], 10);
+          return major >= 3;
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {}
+  return false;
 }
 
-const dmProxy = createProxyMiddleware(dmProxyOptions);
+function buildDmProxyOptions(useV3Syntax) {
+  const baseOptions = {
+    target: 'https://dmcharts.com',
+    changeOrigin: true,
+    ws: true,
+    followRedirects: true,
+    secure: true,
+    cookieDomainRewrite: '',
+    pathRewrite: { '^/chart': '' }
+  };
+
+  if (useV3Syntax) {
+    baseOptions.on = {
+      proxyReq: handleProxyReq,
+      proxyRes: handleProxyRes,
+      error: handleProxyError
+    };
+  } else {
+    baseOptions.onProxyReq = handleProxyReq;
+    baseOptions.onProxyRes = handleProxyRes;
+    baseOptions.onError = handleProxyError;
+  }
+
+  return baseOptions;
+}
+
+const isHpmV3 = detectHpmV3();
+let dmProxy;
+try {
+  dmProxy = createProxyMiddleware(buildDmProxyOptions(isHpmV3));
+} catch {
+  dmProxy = createProxyMiddleware(buildDmProxyOptions(!isHpmV3));
+}
 
 // /chart ve kök alt varlıkları (SPA JS/CSS/API/WS) için proxy yönlendirmesi
 app.use('/chart', dmProxy);
@@ -394,7 +438,9 @@ app.use('/', dmProxy);
 
 // HTTP & WebSocket sunucusunu başlat
 const server = http.createServer(app);
-server.on('upgrade', dmProxy.upgrade);
+if (dmProxy && typeof dmProxy.upgrade === 'function') {
+  server.on('upgrade', dmProxy.upgrade);
+}
 
 server.listen(PORT, () => {
   console.log(`CHAWIES PRO Terminal server running on port ${PORT}`);
