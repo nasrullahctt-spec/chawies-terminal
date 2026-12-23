@@ -1026,7 +1026,7 @@
             </div>
           </div>
 
-          <!-- Sıkı Screener Tablosu: SYMBOL (ADR_V) | F1 (C) | F2 (V) | F3 (E) — 150 Parite Kaydırılabilir -->
+          <!-- Sıkı Screener Tablosu: SYMBOL (ADR_V) | F1 (C) | F2 (V) | F3 (E) — Tüm Pariteler Kaydırılabilir -->
           <div id="screener-table-scroll" class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden" style="overflow-y: auto;">
             <table class="w-full text-left border-collapse">
               <thead class="sticky top-0 z-10 bg-ziks-bg border-b border-[#252d40] text-[9px] font-semibold uppercase tracking-wider text-ziks-muted select-none">
@@ -1464,7 +1464,7 @@
     const NYSE_STOCK_SET = new Set(['ORCL', 'CRM', 'UBER', 'JPM', 'GS', 'LLY', 'XOM', 'BA', 'V', 'MA', 'WMT', 'UNH', 'DIS', 'BABA', 'NIO', 'SHOP']);
     const AMEX_ETF_SET = new Set(['SPY', 'QQQ', 'IWM', 'GLD', 'SLV']);
 
-    // Tokenize pariteler (XOSCR, XCVNA, XNVDA vb.):
+    // Tokenize pariteler (XOSCR, XCVNA, XCYPH, XNVDA vb.):
     // Başındaki X harfi ASLA silinmez ve NASDAQ: olarak açılmaz; kendi orijinal OKX sembolüyle (OKX:XOSCRUSDT) gönderilir!
     const TOKENIZED_CATALOG = {
       XNVDA: 'OKX:XNVDAUSDT', XMETA: 'OKX:XMETAUSDT', XAAPL: 'OKX:XAAPLUSDT', XTSLA: 'OKX:XTSLAUSDT',
@@ -1472,7 +1472,7 @@
       XPLTR: 'OKX:XPLTRUSDT', XCOIN: 'OKX:XCOINUSDT', XMSTR: 'OKX:XMSTRUSDT', XQQQ: 'OKX:XQQQUSDT',
       XSPY: 'OKX:XSPYUSDT', XNFLX: 'OKX:XNFLXUSDT', XAVGO: 'OKX:XAVGOUSDT', XHOOD: 'OKX:XHOODUSDT',
       XSOFI: 'OKX:XSOFIUSDT', XUBER: 'OKX:XUBERUSDT', XMU: 'OKX:XMUUSDT', XNVO: 'OKX:XNVOUSDT',
-      XOSCR: 'OKX:XOSCRUSDT', XCVNA: 'OKX:XCVNAUSDT'
+      XOSCR: 'OKX:XOSCRUSDT', XCVNA: 'OKX:XCVNAUSDT', XCYPH: 'OKX:XCYPHUSDT'
     };
 
     const XSTOCK_TICKERS = new Set(['AAPL', 'AAOI', 'ABBV', 'ACN', 'ADBE', 'ADI', 'AEHR', 'ALAB', 'AMZN', 'AMD', 'AMAT', 'AMC', 'AMGN', 'ANT', 'APP', 'APLD', 'ARM', 'ASTS', 'ASML', 'AVGO', 'AXTI', 'BAC', 'BB', 'BE', 'BIDU', 'BMNR', 'BOT', 'BRKB', 'BSP', 'BX', 'CBRS', 'CEG', 'CGNX', 'CIEN', 'COIN', 'COHR', 'COST', 'CRCL', 'CRWD', 'CRWV', 'CRM', 'CRDO', 'CSCO', 'CVNA', 'CYPH', 'DDOG', 'DELL', 'DKNG', 'FLNC', 'FLY', 'FLEX', 'FWDI', 'GEV', 'GE', 'GILD', 'GLW', 'GME', 'GOOGL', 'GPRO', 'GS', 'GTLB', 'HIMS', 'HOOD', 'HPE', 'HUT', 'IBM', 'IBKR', 'INTC', 'INFQ', 'IONQ', 'IREN', 'ISRG', 'JNJ', 'JPM', 'KLAC', 'KO', 'LITE', 'LLY', 'LRCX', 'LUNR', 'MARA', 'MCD', 'META', 'MINIMAX', 'MP', 'MPWR', 'MRVL', 'MRNA', 'MRK', 'MSTR', 'MSFT', 'MU', 'NBIS', 'NET', 'NFLX', 'NKE', 'NOW', 'NVDA', 'NVO', 'OKTA', 'OKLO', 'ONDS', 'ON', 'ORCL', 'OSCR', 'OUST', 'PANW', 'PDD', 'PENG', 'PEP', 'PFE', 'PLTR', 'POPMART', 'POET', 'PURR', 'PYPL', 'QCOM', 'QNT', 'RDDT', 'RDW', 'RIVN', 'RIOT', 'RKLB', 'ROK', 'SECZ', 'SHAZ', 'SHEIN', 'SHOP', 'SIMO', 'SKHY', 'SMCI', 'SNDK', 'SNOW', 'SONY', 'SOFI', 'SPCX', 'STRC', 'TER', 'TEM', 'TEAM', 'TSM', 'TSLA', 'TSEM', 'TTWO', 'TTMI', 'TWLO', 'TWST', 'TXN', 'UNH', 'USAR', 'V', 'VICR', 'VRT', 'WDC', 'WEN', 'WMT', 'XIAOMI', 'XOM', 'ZHONGJI', 'ZM']);
@@ -1540,8 +1540,8 @@
     }
 
     /**
-     * Grafik motoruna (/chart/) gönderilecek sembolü borsa önekiyle biçimlendirir:
-     * - Tokenize pariteler (XOSCR-USDT, XCVNA-USDT, XOSCR) -> OKX:XOSCRUSDT / OKX:XOSCRUSDT.P (X asla silinmez!)
+     * Grafik motoru için borsa önekli sembolü üretir:
+     * - Tokenize pariteler (XOSCR-USDT, XCYPH-USDT) -> OKX:XOSCRUSDT, OKX:XCYPHUSDT (X asla silinmez!)
      * - Kripto pariteler (BTC-USDT) -> OKX:BTCUSDT
      * - ABD Hisse Senetleri (NVDA, OSCR) -> OKX:NVDAUSDT.P / NASDAQ:OSCR
      * - Forex / Emtia (EURUSD, XAUUSD) -> OANDA:EURUSD, OANDA:XAUUSD
@@ -1631,7 +1631,7 @@
     ];
 
     // Tüm varsayılan Screener filtreleri kapalı / sıfır olarak başlatılır
-    // Böylece sayfa ilk açıldığında hiçbir parite elenmeden 150 paritenin tamamı listelenir.
+    // Böylece sayfa ilk açıldığında hiçbir parite elenmeden tüm pariteler listelenir.
     const DEFAULT_MARKET_PROFILES = {
       CRYPTO: {
         title: 'CRYPTO SETTINGS',
@@ -2389,8 +2389,8 @@
     }
 
     // =========================================================================
-    // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER (DIRECT IFRAME SRC SYNC &
-    //    TWO-WAY TIMEFRAME HEADER SYNC FOR 3-PANE LAYOUT)
+    // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER (VELA / DMCHARTS URL FORMAT:
+    //    asset, exchange, tf IN SECONDS, pair + DIRECT IFRAME SRC SYNC)
     // =========================================================================
     const SYMBOL_SWITCH_DEBOUNCE_MS = 150;
     let chartSyncDebounceTimer = null;
@@ -2404,17 +2404,77 @@
       3: { widget: null, chart: null, bound: false, appliedDmSym: '', appliedInterval: '', suppressIntervalEventUntil: 0 }
     };
 
-    function buildDmChartUrl(symbol, tfStr) {
+    /**
+     * Terminal sembolünü ve zaman dilimini DMCharts / Vela Chart arayüzünün beklediği
+     * parametre yapısına dönüştürür:
+     * - asset: küçük harf temel varlık adı (örn. XCYPH-USDT -> 'xcyph', XOSCR-USDT -> 'xoscr', BTC-USDT -> 'btc', NVDA -> 'nvda', EURUSD -> 'eurusd')
+     * - exchange: küçük harf borsa/kaynak adı (örn. 'okx', 'oanda', 'nasdaq', 'nyse', 'amex', 'forexcom', 'tvc')
+     * - tf: saniye cinsinden zaman dilimi (örn. 5m -> '300', 15m -> '900', 90m -> '5400', 15h -> '54000', 1D -> '86400', 1W -> '604800')
+     * - pair: küçük harf tam parite kodu (örn. 'xcyphusdt', 'btcusdt', 'nvdausdt.p', 'eurusd')
+     */
+    function buildDmChartParams(symbol, tfStr) {
       const dmSym = formatDmSymbol(symbol);
+      const colonIdx = dmSym.indexOf(':');
+      const exchangeRaw = colonIdx > -1 ? dmSym.slice(0, colonIdx) : 'OKX';
+      const tickerRaw = colonIdx > -1 ? dmSym.slice(colonIdx + 1) : dmSym;
+
+      const exchange = exchangeRaw.toLowerCase();
+      const pair = tickerRaw.toLowerCase();
+
+      // Tokenize ve kripto paritelerde baştaki 'X' harfi korunarak yalnızca sonundaki USDT / USDT.P eki ayrılır
+      let asset = tickerRaw
+        .replace(/\.P$/i, '')
+        .replace(/-SWAP$/i, '')
+        .replace(/-USDT$/i, '')
+        .replace(/USDT$/i, '')
+        .toLowerCase();
+
+      if (!asset) {
+        asset = tickerRaw.toLowerCase();
+      }
+
+      const mins = parseTimeframeToMinutes(tfStr) || 15;
+      const tfSeconds = String(mins * 60);
       const interval = formatDmInterval(tfStr);
-      return `/chart/?symbol=${encodeURIComponent(dmSym)}&interval=${encodeURIComponent(interval)}&resolution=${encodeURIComponent(interval)}`;
+
+      return {
+        dmSym,
+        asset,
+        exchange,
+        tf: tfSeconds,
+        pair,
+        interval
+      };
     }
 
-    function primeLocalStorageForPane(dmSym, interval) {
+    function buildDmChartUrl(symbol, tfStr) {
+      const p = buildDmChartParams(symbol, tfStr);
+      const query = new URLSearchParams({
+        asset: p.asset,
+        exchange: p.exchange,
+        tf: p.tf,
+        pair: p.pair,
+        symbol: p.dmSym,
+        interval: p.interval
+      });
+      return `/chart/?${query.toString()}`;
+    }
+
+    function primeLocalStorageForPane(dmSym, interval, velaParams = null) {
       try {
         localStorage.setItem('tradingview.chart.lastUsedTimeBasedResolution', interval);
         localStorage.setItem('tv_last_symbol', dmSym);
         localStorage.setItem('tv_last_interval', interval);
+
+        if (velaParams) {
+          localStorage.setItem('vela_asset', velaParams.asset);
+          localStorage.setItem('vela_exchange', velaParams.exchange);
+          localStorage.setItem('vela_tf', velaParams.tf);
+          localStorage.setItem('vela_pair', velaParams.pair);
+          localStorage.setItem('dm_asset', velaParams.asset);
+          localStorage.setItem('dm_exchange', velaParams.exchange);
+          localStorage.setItem('dm_tf', velaParams.tf);
+        }
 
         for (let i = 0; i < localStorage.length; i++) {
           const k = localStorage.key(i);
@@ -2500,8 +2560,9 @@
       const pane = state.chartPanes[paneIdx];
       if (!pane) return;
 
-      const targetDmSym = formatDmSymbol(pane.symbol);
-      const targetInterval = formatDmInterval(pane.tf);
+      const velaParams = buildDmChartParams(pane.symbol, pane.tf);
+      const targetDmSym = velaParams.dmSym;
+      const targetInterval = velaParams.interval;
 
       try {
         const win = frame.contentWindow;
@@ -2510,6 +2571,19 @@
         if (typeof window.installSafeWebSocketGuard === 'function') {
           window.installSafeWebSocketGuard(win);
         }
+
+        // Vela / DMCharts aynı origin içindeyse postMessage ile de asset & tf bilgisini ilet
+        try {
+          win.postMessage({
+            type: 'SET_ASSET',
+            asset: velaParams.asset,
+            exchange: velaParams.exchange,
+            tf: Number(velaParams.tf),
+            pair: velaParams.pair,
+            symbol: targetDmSym,
+            interval: targetInterval
+          }, '*');
+        } catch {}
 
         const widget = findChartWidgetInWindow(win);
 
@@ -2592,7 +2666,7 @@
 
     /**
      * Seçilen parite veya zaman dilimi değiştiğinde /chart/ iframe'inin src adresini
-     * yeni sembol ve interval parametreleriyle doğrudan günceller.
+     * DMCharts/Vela parametreleriyle (?asset=...&exchange=...&tf=...&pair=...) doğrudan günceller.
      * Aynı sembol ve zaman dilimi zaten yüklüyse gereksiz yenileme yapmaz.
      */
     function applySymbolAndIntervalToPaneInstance(paneIdx, { symbolChanged = true, tfChanged = false } = {}) {
@@ -2600,8 +2674,9 @@
       const frame = document.getElementById(`dmcharts-frame-${paneIdx}`);
       if (!pane || !frame) return;
 
-      const dmSym = formatDmSymbol(pane.symbol);
-      const interval = formatDmInterval(pane.tf);
+      const velaParams = buildDmChartParams(pane.symbol, pane.tf);
+      const dmSym = velaParams.dmSym;
+      const interval = velaParams.interval;
       const nextUrl = buildDmChartUrl(pane.symbol, pane.tf);
       const reg = chartInstanceRegistry[paneIdx];
 
@@ -2614,23 +2689,37 @@
         return;
       }
 
-      primeLocalStorageForPane(dmSym, interval);
+      primeLocalStorageForPane(dmSym, interval, velaParams);
       reg.suppressIntervalEventUntil = Date.now() + 700;
       reg.appliedDmSym = dmSym;
       reg.appliedInterval = interval;
 
-      // Varsa açık instance'a da mesaj gönder
+      // Açık iframe penceresine hem Vela (SET_ASSET) hem genel (SET_SYMBOL) mesajı gönder
       try {
         const win = frame.contentWindow;
         win?.postMessage({
+          type: 'SET_ASSET',
+          asset: velaParams.asset,
+          exchange: velaParams.exchange,
+          tf: Number(velaParams.tf),
+          pair: velaParams.pair,
+          symbol: dmSym,
+          interval: interval,
+          resolution: interval
+        }, '*');
+        win?.postMessage({
           type: 'SET_SYMBOL',
+          asset: velaParams.asset,
+          exchange: velaParams.exchange,
+          tf: Number(velaParams.tf),
+          pair: velaParams.pair,
           symbol: dmSym,
           interval: interval,
           resolution: interval
         }, '*');
       } catch {}
 
-      // Sağdaki /chart/ iframe'inin src adresini yeni parametrelerle doğrudan güncelle
+      // Sağdaki /chart/ iframe'inin src adresini yeni Vela URL parametreleriyle doğrudan güncelle
       reg.widget = null;
       reg.chart = null;
       reg.bound = false;
@@ -2694,6 +2783,7 @@
         const newInterval =
           data.interval ||
           data.resolution ||
+          data.tf ||
           data.data?.interval ||
           data.data?.resolution ||
           (eventType === 'onIntervalChanged' ? data.value : null);
@@ -2888,10 +2978,11 @@
           const frame = document.getElementById(`dmcharts-frame-${idx}`);
           if (!frame) return;
 
-          const dmSym = formatDmSymbol(pane.symbol);
-          const interval = formatDmInterval(pane.tf);
+          const velaParams = buildDmChartParams(pane.symbol, pane.tf);
+          const dmSym = velaParams.dmSym;
+          const interval = velaParams.interval;
           const url = buildDmChartUrl(pane.symbol, pane.tf);
-          primeLocalStorageForPane(dmSym, interval);
+          primeLocalStorageForPane(dmSym, interval, velaParams);
 
           let nextTriggered = false;
           const triggerNext = () => {
@@ -3769,7 +3860,7 @@
         if (p.volCcy24h > 0) wsEngine.vol24hMap.set(p.symbol, p.volCcy24h);
       }
 
-      // 150 paritenin TAMAMINI ön verilerle anında tabloya yerleştir (eksiksiz listeleme)
+      // Paritelerin TAMAMINI ön verilerle anında tabloya yerleştir (eksiksiz listeleme)
       const assetMap = new Map();
       for (const p of pairs) {
         assetMap.set(p.symbol, buildPreliminaryTickerAsset(p, isTokenUniverse));
@@ -5080,7 +5171,7 @@
      * Soldaki listeden bir pariteye tıklandığında:
      * - Aynı sembol zaten ilgili pencerede açıksa gereksiz yenileme yapmaz.
      * - Farklı bir parite seçildiyse sağdaki /chart/ iframe'inin src adresini
-     *   yeni sembol ve zaman dilimi parametreleriyle doğrudan günceller.
+     *   DMCharts/Vela parametreleriyle (?asset=...&exchange=...&tf=...&pair=...) doğrudan günceller.
      */
     function selectSymbol(symbol) {
       const cleanSym = normalizeTerminalSymbol(symbol);
@@ -5661,7 +5752,7 @@
 
       const wlSet = getActiveWatchlistSymbolSet();
 
-      // Hiçbir .slice() kesmesi olmadan 150 paritenin tamamı kaydırılabilir (overflow-y: auto) olarak listelenir
+      // Hiçbir .slice() kesmesi olmadan tüm pariteler kaydırılabilir (overflow-y: auto) olarak listelenir
       tbody.innerHTML = filtered.map((row) => {
         const isStarred = wlSet.has(row.symbol);
         const isSelected = state.selectedSymbol === row.symbol;
