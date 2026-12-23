@@ -3,7 +3,7 @@ const { createProxyMiddleware } = require('http-proxy-middleware');
 const path = require('path');
 
 const app = express();
-app.use(express.json());
+app.use('/api', express.json());
 
 // =========================================================================
 // 1. OKX RATE-LIMIT KORUMALI KUYRUK & ÖNBELLEK (ASLA 500 HATASI VERMEZ)
