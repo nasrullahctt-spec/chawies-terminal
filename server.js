@@ -327,125 +327,447 @@ app.get('/index.html', (req, res) => {
 });
 
 // =============================================================================
-// 4. PROXIED HTML İÇİN GÜVENLİ WEBSOCKET KORUMASI & YERLEŞİK YEDEK GRAFİK
+// 4. DMCHARTS KOMUT KÖPRÜSÜ, BEYAZ EKRAN KORUMASI & YERLEŞİK YEDEK GRAFİK
 // =============================================================================
 const INJECTED_CHART_WS_GUARD_SCRIPT = `
+<style id="chawies-anti-white-screen">
+  html, body {
+    background-color: #0b0e14 !important;
+    color-scheme: dark !important;
+  }
+</style>
 <script>
 (function () {
   if (window.__CHART_WS_GUARD_INSTALLED__) return;
   window.__CHART_WS_GUARD_INSTALLED__ = true;
+
+  // 1. WebSocket Reconnect & Endpoint Guard
   var NativeWS = window.WebSocket;
-  if (!NativeWS) return;
-  var BACKOFF = [2000, 5000, 10000];
-  var MAX_FAILS = 3;
-  var registry = new Map();
+  if (NativeWS) {
+    var BACKOFF = [2000, 5000, 10000];
+    var MAX_FAILS = 3;
+    var registry = new Map();
 
-  function getHealth(url) {
-    var k = String(url || '');
-    if (!registry.has(k)) registry.set(k, { fails: 0, nextAt: 0, disabled: false });
-    return registry.get(k);
-  }
-
-  function makeClosedStub(url) {
-    var ls = { open: [], message: [], error: [], close: [] };
-    return {
-      url: String(url || ''),
-      readyState: NativeWS.CLOSED,
-      bufferedAmount: 0,
-      extensions: '',
-      protocol: '',
-      binaryType: 'blob',
-      onopen: null, onmessage: null, onerror: null, onclose: null,
-      send: function () {},
-      close: function () {},
-      addEventListener: function (t, f) { if (ls[t] && typeof f === 'function') ls[t].push(f); },
-      removeEventListener: function (t, f) { if (ls[t]) ls[t] = ls[t].filter(function (x) { return x !== f; }); },
-      dispatchEvent: function () { return false; }
-    };
-  }
-
-  function SafeChartWS(url, protocols) {
-    var u = String(url || '');
-    if (u.indexOf('/forex/ws') !== -1 && /(USDT|USDC|BTC|ETH|SOL|XRP|DOGE|AVAX|SUI|PEPE|OKX)/i.test(u)) {
-      u = u.replace('/forex/ws', '/crypto/ws');
+    function getHealth(url) {
+      var k = String(url || '');
+      if (!registry.has(k)) registry.set(k, { fails: 0, nextAt: 0, disabled: false });
+      return registry.get(k);
     }
-    var h = getHealth(u);
-    if (h.disabled) return makeClosedStub(u);
 
-    var waitMs = Math.max(0, h.nextAt - Date.now());
-    if (waitMs > 0) {
-      var real = null, closed = false;
-      var ext = { open: [], message: [], error: [], close: [] };
-      var proxy = {
-        url: u,
-        readyState: NativeWS.CONNECTING,
-        bufferedAmount: 0, extensions: '', protocol: '', binaryType: 'blob',
+    function makeClosedStub(url) {
+      var ls = { open: [], message: [], error: [], close: [] };
+      return {
+        url: String(url || ''),
+        readyState: NativeWS.CLOSED,
+        bufferedAmount: 0,
+        extensions: '',
+        protocol: '',
+        binaryType: 'blob',
         onopen: null, onmessage: null, onerror: null, onclose: null,
-        send: function (d) { if (!closed && real && real.readyState === NativeWS.OPEN) real.send(d); },
-        close: function (c, r) {
-          closed = true;
-          proxy.readyState = NativeWS.CLOSED;
-          if (real) {
-            if (real.readyState === NativeWS.CONNECTING) {
-              real.addEventListener('open', function () { try { real.close(c || 1000, r || ''); } catch (e) {} }, { once: true });
-            } else if (real.readyState === NativeWS.OPEN) {
-              try { real.close(c || 1000, r || ''); } catch (e) {}
+        send: function () {},
+        close: function () {},
+        addEventListener: function (t, f) { if (ls[t] && typeof f === 'function') ls[t].push(f); },
+        removeEventListener: function (t, f) { if (ls[t]) ls[t] = ls[t].filter(function (x) { return x !== f; }); },
+        dispatchEvent: function () { return false; }
+      };
+    }
+
+    function SafeChartWS(url, protocols) {
+      var u = String(url || '');
+      if (u.indexOf('/forex/ws') !== -1 && /(USDT|USDC|BTC|ETH|SOL|XRP|DOGE|AVAX|SUI|PEPE|OKX)/i.test(u)) {
+        u = u.replace('/forex/ws', '/crypto/ws');
+      }
+      var h = getHealth(u);
+      if (h.disabled) return makeClosedStub(u);
+
+      var waitMs = Math.max(0, h.nextAt - Date.now());
+      if (waitMs > 0) {
+        var real = null, closed = false;
+        var ext = { open: [], message: [], error: [], close: [] };
+        var proxy = {
+          url: u,
+          readyState: NativeWS.CONNECTING,
+          bufferedAmount: 0, extensions: '', protocol: '', binaryType: 'blob',
+          onopen: null, onmessage: null, onerror: null, onclose: null,
+          send: function (d) { if (!closed && real && real.readyState === NativeWS.OPEN) real.send(d); },
+          close: function (c, r) {
+            closed = true;
+            proxy.readyState = NativeWS.CLOSED;
+            if (real) {
+              if (real.readyState === NativeWS.CONNECTING) {
+                real.addEventListener('open', function () { try { real.close(c || 1000, r || ''); } catch (e) {} }, { once: true });
+              } else if (real.readyState === NativeWS.OPEN) {
+                try { real.close(c || 1000, r || ''); } catch (e) {}
+              }
+            }
+          },
+          addEventListener: function (t, f) { if (ext[t]) ext[t].push(f); if (real) real.addEventListener(t, f); },
+          removeEventListener: function (t, f) { if (ext[t]) ext[t] = ext[t].filter(function (x) { return x !== f; }); if (real) real.removeEventListener(t, f); }
+        };
+        setTimeout(function () {
+          if (closed || h.disabled) { proxy.readyState = NativeWS.CLOSED; return; }
+          real = new SafeChartWS(u, protocols);
+          real.addEventListener('open', function (e) { proxy.readyState = NativeWS.OPEN; if (proxy.onopen) proxy.onopen(e); ext.open.forEach(function (f) { f(e); }); });
+          real.addEventListener('message', function (e) { if (proxy.onmessage) proxy.onmessage(e); ext.message.forEach(function (f) { f(e); }); });
+          real.addEventListener('error', function (e) { if (proxy.onerror) proxy.onerror(e); ext.error.forEach(function (f) { f(e); }); });
+          real.addEventListener('close', function (e) { proxy.readyState = NativeWS.CLOSED; if (proxy.onclose) proxy.onclose(e); ext.close.forEach(function (f) { f(e); }); });
+        }, waitMs);
+        return proxy;
+      }
+
+      var ws = protocols !== undefined ? new NativeWS(u, protocols) : new NativeWS(u);
+      var nativeClose = ws.close.bind(ws);
+      var didOpen = false, intentional = false;
+
+      ws.addEventListener('open', function () {
+        didOpen = true;
+        h.fails = 0;
+        h.nextAt = 0;
+      });
+      ws.addEventListener('close', function (ev) {
+        if (intentional || (ev && (ev.code === 1000 || ev.code === 1001))) return;
+        if (!didOpen || (ev && ev.code !== 1000)) {
+          h.fails += 1;
+          if (h.fails >= MAX_FAILS) {
+            h.disabled = true;
+            h.nextAt = Infinity;
+          } else {
+            h.nextAt = Date.now() + BACKOFF[Math.min(h.fails - 1, BACKOFF.length - 1)];
+          }
+        }
+      });
+      ws.close = function (code, reason) {
+        intentional = true;
+        if (ws.readyState === NativeWS.CLOSING || ws.readyState === NativeWS.CLOSED) return;
+        if (ws.readyState === NativeWS.CONNECTING) {
+          ws.addEventListener('open', function () { try { nativeClose(code || 1000, reason || 'Normal Closure'); } catch (e) {} }, { once: true });
+          return;
+        }
+        return nativeClose(code || 1000, reason || 'Normal Closure');
+      };
+      return ws;
+    }
+
+    SafeChartWS.CONNECTING = NativeWS.CONNECTING;
+    SafeChartWS.OPEN = NativeWS.OPEN;
+    SafeChartWS.CLOSING = NativeWS.CLOSING;
+    SafeChartWS.CLOSED = NativeWS.CLOSED;
+    SafeChartWS.prototype = NativeWS.prototype;
+    window.WebSocket = SafeChartWS;
+  }
+
+  // 2. DMCharts Komut Köprüsü (Sayfa Yenilemeden Anında Ticker Değiştirme)
+  var params = new URLSearchParams(window.location.search || '');
+  var state = {
+    symbol: params.get('symbol') || 'OKX:BTCUSDT',
+    resolution: params.get('interval') || params.get('resolution') || '15',
+    ready: false,
+    readyCallbacks: [],
+    intervalListeners: [],
+    symbolListeners: [],
+    busy: false,
+    queuedCmd: null
+  };
+
+  function sleepMs(ms) {
+    return new Promise(function (r) { setTimeout(r, ms); });
+  }
+
+  function parseSymbolCandidates(rawSym) {
+    var s = String(rawSym || '').trim().toUpperCase();
+    if (!s) return { exchange: '', ticker: 'BTCUSDT', fallbackTicker: '' };
+    var exchange = '';
+    var ticker = s;
+    if (s.indexOf(':') !== -1) {
+      var parts = s.split(':');
+      exchange = parts[0].trim();
+      ticker = parts[1].trim();
+    }
+    ticker = ticker.replace('-', '');
+    var fallbackTicker = '';
+    // OKX tokenize hisse senetleri (örn: XCYPHUSDT -> CYPH, XPANWUSDT -> PANW)
+    var tokMatch = ticker.match(/^X([A-Z]{2,6})USDT(?:\.P)?$/);
+    if (tokMatch) {
+      fallbackTicker = tokMatch[1];
+    }
+    return { exchange: exchange, ticker: ticker, fallbackTicker: fallbackTicker };
+  }
+
+  function normalizeIntervalForDm(rawInt) {
+    var r = String(rawInt || '').trim().toUpperCase();
+    if (!r) return '';
+    if (r === '1' || r === '1M') return '1m';
+    if (r === '3' || r === '3M') return '3m';
+    if (r === '5' || r === '5M') return '5m';
+    if (r === '15' || r === '15M') return '15m';
+    if (r === '30' || r === '30M') return '30m';
+    if (r === '45' || r === '45M') return '45m';
+    if (r === '60' || r === '65' || r === '60M' || r === '65M' || r === '1H') return '1h';
+    if (r === '90' || r === '90M') return '90m';
+    if (r === '120' || r === '2H') return '2h';
+    if (r === '240' || r === '4H') return '4h';
+    if (r === '1D' || r === 'D') return '1D';
+    if (r === '1W' || r === 'W') return '1W';
+    return rawInt;
+  }
+
+  function setReactInputValue(inputEl, val) {
+    if (!inputEl) return;
+    var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+    if (setter && setter.set) {
+      setter.set.call(inputEl, val);
+    } else {
+      inputEl.value = val;
+    }
+    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function findVisibleSearchInput() {
+    var inputs = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'));
+    for (var i = 0; i < inputs.length; i++) {
+      var inp = inputs[i];
+      var rect = inp.getBoundingClientRect();
+      if (rect.width > 120 && rect.height > 18 && rect.top >= 0 && rect.top < window.innerHeight * 0.6) {
+        return inp;
+      }
+    }
+    return null;
+  }
+
+  function findSymbolTriggerButton() {
+    var btns = Array.from(document.querySelectorAll('button'));
+    // Üst araç çubuğundaki (y < 95px) mevcut parite butonunu bul
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      var rect = b.getBoundingClientRect();
+      if (rect.top < 30 || rect.top > 95 || rect.width < 36 || rect.height < 18) continue;
+      var txt = (b.textContent || '').trim();
+      if (!txt || txt.length > 24) continue;
+      if (/^(Main|Sor|Ask|Save|Kaydet|Adsız|1m|3m|5m|15m|30m|1h|2h|4h|65h|1D|1W)$/i.test(txt)) continue;
+      if (/^[A-Z0-9._-]{2,18}$/i.test(txt)) {
+        return b;
+      }
+    }
+    return null;
+  }
+
+  function clickBestSearchResult(ticker, exchange) {
+    var cleanTicker = ticker.replace(/\.P$/i, '').toUpperCase();
+    var candidates = Array.from(document.querySelectorAll('[role="option"], [role="row"], tr, li, div[class*="row"], div[class*="item"], button'));
+    var bestEl = null;
+    var bestScore = -1;
+
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      var rect = el.getBoundingClientRect();
+      if (rect.top < 90 || rect.height < 22 || rect.height > 72 || rect.width < 180) continue;
+      var txt = (el.textContent || '').toUpperCase();
+      if (!txt || txt.length > 160) continue;
+      if (txt.indexOf(cleanTicker) === -1) continue;
+
+      var score = 10;
+      if (exchange && txt.indexOf(exchange) !== -1) score += 25;
+      if (txt.indexOf('OKX') !== -1) score += 10;
+      if (txt.indexOf(ticker) !== -1) score += 8;
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+
+    if (bestEl) {
+      bestEl.click();
+      return true;
+    }
+    return false;
+  }
+
+  function ensureDmDarkTheme() {
+    try {
+      // Beyaz tema aktifse karanlık temaya geçir
+      var bodyBg = window.getComputedStyle(document.body).backgroundColor;
+      if (bodyBg === 'rgb(255, 255, 255)') {
+        var btns = Array.from(document.querySelectorAll('button'));
+        for (var i = 0; i < btns.length; i++) {
+          var b = btns[i];
+          var rect = b.getBoundingClientRect();
+          if (rect.top >= 30 && rect.top <= 95 && rect.left > window.innerWidth * 0.65) {
+            var label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase();
+            if (label.indexOf('dark') !== -1 || label.indexOf('theme') !== -1 || label.indexOf('light') !== -1) {
+              b.click();
+              break;
             }
           }
-        },
-        addEventListener: function (t, f) { if (ext[t]) ext[t].push(f); if (real) real.addEventListener(t, f); },
-        removeEventListener: function (t, f) { if (ext[t]) ext[t] = ext[t].filter(function (x) { return x !== f; }); if (real) real.removeEventListener(t, f); }
-      };
-      setTimeout(function () {
-        if (closed || h.disabled) { proxy.readyState = NativeWS.CLOSED; return; }
-        real = new SafeChartWS(u, protocols);
-        real.addEventListener('open', function (e) { proxy.readyState = NativeWS.OPEN; if (proxy.onopen) proxy.onopen(e); ext.open.forEach(function (f) { f(e); }); });
-        real.addEventListener('message', function (e) { if (proxy.onmessage) proxy.onmessage(e); ext.message.forEach(function (f) { f(e); }); });
-        real.addEventListener('error', function (e) { if (proxy.onerror) proxy.onerror(e); ext.error.forEach(function (f) { f(e); }); });
-        real.addEventListener('close', function (e) { proxy.readyState = NativeWS.CLOSED; if (proxy.onclose) proxy.onclose(e); ext.close.forEach(function (f) { f(e); }); });
-      }, waitMs);
-      return proxy;
-    }
-
-    var ws = protocols !== undefined ? new NativeWS(u, protocols) : new NativeWS(u);
-    var nativeClose = ws.close.bind(ws);
-    var didOpen = false, intentional = false;
-
-    ws.addEventListener('open', function () {
-      didOpen = true;
-      h.fails = 0;
-      h.nextAt = 0;
-    });
-    ws.addEventListener('close', function (ev) {
-      if (intentional || (ev && (ev.code === 1000 || ev.code === 1001))) return;
-      if (!didOpen || (ev && ev.code !== 1000)) {
-        h.fails += 1;
-        if (h.fails >= MAX_FAILS) {
-          h.disabled = true;
-          h.nextAt = Infinity;
-        } else {
-          h.nextAt = Date.now() + BACKOFF[Math.min(h.fails - 1, BACKOFF.length - 1)];
         }
       }
-    });
-    ws.close = function (code, reason) {
-      intentional = true;
-      if (ws.readyState === NativeWS.CLOSING || ws.readyState === NativeWS.CLOSED) return;
-      if (ws.readyState === NativeWS.CONNECTING) {
-        ws.addEventListener('open', function () { try { nativeClose(code || 1000, reason || 'Normal Closure'); } catch (e) {} }, { once: true });
-        return;
-      }
-      return nativeClose(code || 1000, reason || 'Normal Closure');
-    };
-    return ws;
+    } catch (e) {}
   }
 
-  SafeChartWS.CONNECTING = NativeWS.CONNECTING;
-  SafeChartWS.OPEN = NativeWS.OPEN;
-  SafeChartWS.CLOSING = NativeWS.CLOSING;
-  SafeChartWS.CLOSED = NativeWS.CLOSED;
-  SafeChartWS.prototype = NativeWS.prototype;
-  window.WebSocket = SafeChartWS;
+  async function executeChartCommand(nextSymbol, nextResolution) {
+    if (state.busy) {
+      state.queuedCmd = { symbol: nextSymbol, resolution: nextResolution };
+      return;
+    }
+    state.busy = true;
+
+    try {
+      if (nextSymbol) {
+        state.symbol = nextSymbol;
+        var parsed = parseSymbolCandidates(nextSymbol);
+        var searchInput = findVisibleSearchInput();
+
+        if (!searchInput) {
+          var symBtn = findSymbolTriggerButton();
+          if (symBtn) {
+            symBtn.click();
+            await sleepMs(140);
+            searchInput = findVisibleSearchInput();
+          }
+        }
+
+        if (searchInput) {
+          searchInput.focus();
+          var query1 = parsed.exchange ? (parsed.exchange + ':' + parsed.ticker) : parsed.ticker;
+          setReactInputValue(searchInput, query1);
+          await sleepMs(240);
+
+          var picked = clickBestSearchResult(parsed.ticker, parsed.exchange);
+          if (!picked && parsed.exchange) {
+            setReactInputValue(searchInput, parsed.ticker);
+            await sleepMs(220);
+            picked = clickBestSearchResult(parsed.ticker, parsed.exchange);
+          }
+          if (!picked && parsed.fallbackTicker) {
+            setReactInputValue(searchInput, parsed.fallbackTicker);
+            await sleepMs(240);
+            picked = clickBestSearchResult(parsed.fallbackTicker, '');
+          }
+          if (!picked) {
+            searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          }
+          await sleepMs(120);
+          if (findVisibleSearchInput()) {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+          }
+        }
+
+        state.symbolListeners.forEach(function (fn) { try { fn(nextSymbol); } catch (e) {} });
+      }
+
+      if (nextResolution) {
+        state.resolution = String(nextResolution);
+        var dmTf = normalizeIntervalForDm(nextResolution);
+        if (dmTf) {
+          var btns = Array.from(document.querySelectorAll('button'));
+          var tfBtn = btns.find(function (b) {
+            var r = b.getBoundingClientRect();
+            return r.top >= 30 && r.top <= 95 && /^(\d+[mhdw]|65h|1D|1W|1M)$/i.test((b.textContent || '').trim());
+          });
+          if (tfBtn && (tfBtn.textContent || '').trim().toLowerCase() !== dmTf.toLowerCase()) {
+            tfBtn.click();
+            await sleepMs(120);
+            var menuItems = Array.from(document.querySelectorAll('button, [role="menuitem"], [role="option"], div'));
+            var targetItem = menuItems.find(function (el) {
+              var r = el.getBoundingClientRect();
+              return r.top > 75 && r.height > 18 && r.height < 48 && (el.textContent || '').trim().toLowerCase() === dmTf.toLowerCase();
+            });
+            if (targetItem) targetItem.click();
+          }
+        }
+        state.intervalListeners.forEach(function (fn) { try { fn(String(nextResolution)); } catch (e) {} });
+      }
+
+      ensureDmDarkTheme();
+    } finally {
+      state.busy = false;
+      if (state.queuedCmd) {
+        var next = state.queuedCmd;
+        state.queuedCmd = null;
+        executeChartCommand(next.symbol, next.resolution);
+      }
+    }
+  }
+
+  var activeChartApi = {
+    symbol: function () { return state.symbol; },
+    resolution: function () { return state.resolution; },
+    setSymbol: function (sym, cb) {
+      executeChartCommand(sym, null).then(function () {
+        if (typeof cb === 'function') cb();
+      });
+    },
+    setResolution: function (res, cb) {
+      executeChartCommand(null, res).then(function () {
+        if (typeof cb === 'function') cb();
+      });
+    },
+    onIntervalChanged: function () {
+      return { subscribe: function (_, fn) { if (typeof fn === 'function') state.intervalListeners.push(fn); } };
+    },
+    onSymbolChanged: function () {
+      return { subscribe: function (_, fn) { if (typeof fn === 'function') state.symbolListeners.push(fn); } };
+    }
+  };
+
+  window.tvWidget = {
+    onChartReady: function (cb) {
+      if (typeof cb !== 'function') return;
+      if (state.ready) {
+        cb();
+      } else {
+        state.readyCallbacks.push(cb);
+      }
+    },
+    activeChart: function () {
+      return activeChartApi;
+    }
+  };
+
+  window.addEventListener('message', function (ev) {
+    var d = ev.data;
+    if (!d || typeof d !== 'object') return;
+    var nextSym = d.symbol || (d.data && d.data.symbol) || d.ticker;
+    var nextInt = d.interval || d.resolution || (d.data && (d.data.resolution || d.data.interval));
+    if (
+      d.type === 'SET_SYMBOL' ||
+      d.type === 'CHANGE_SYMBOL' ||
+      d.type === 'SET_INTERVAL' ||
+      d.name === 'set-symbol' ||
+      d.action === 'setSymbol' ||
+      nextSym ||
+      nextInt
+    ) {
+      executeChartCommand(nextSym || null, nextInt || null);
+    }
+  });
+
+  // DMCharts arayüzü mount olduğunda köprüyü hazır işaretle ve gerekirse URL sembolünü uygula
+  var bootChecks = 0;
+  var bootTimer = setInterval(function () {
+    bootChecks++;
+    var symBtn = findSymbolTriggerButton();
+    if (symBtn || bootChecks > 25) {
+      clearInterval(bootTimer);
+      state.ready = true;
+      ensureDmDarkTheme();
+      while (state.readyCallbacks.length > 0) {
+        var fn = state.readyCallbacks.shift();
+        try { fn(); } catch (e) {}
+      }
+      try {
+        window.parent.postMessage({ type: 'CHART_READY', symbol: state.symbol }, '*');
+      } catch (e) {}
+
+      // İlk açılışta tokenize hisse (X...USDT) geldiyse ve grafik boşsa dayanak hisseye geç
+      var initialParsed = parseSymbolCandidates(state.symbol);
+      if (initialParsed.fallbackTicker) {
+        setTimeout(function () {
+          executeChartCommand(initialParsed.fallbackTicker, state.resolution);
+        }, 600);
+      }
+    }
+  }, 200);
 })();
 </script>
 `;
@@ -666,8 +988,6 @@ function renderBuiltInFallbackChartHtml(symbolParam, intervalParam) {
 // =============================================================================
 // 5. SUNUCU TARAFI YÖNLENDİRME DÖNGÜSÜ KORUMALI DMCHARTS REVERSE PROXY
 // =============================================================================
-// Tarayıcıya ASLA 301/302 Location döngüsü göndermez; yönlendirmeleri sunucuda takip
-// eder ve dmcharts.com döngüye girerse yerleşik grafiğe düşer.
 async function fetchUpstreamWithoutRedirectLoop(startUrl, req, maxHops = 5) {
   const visited = new Set();
   let currentUrl = startUrl;
@@ -702,14 +1022,12 @@ async function fetchUpstreamWithoutRedirectLoop(startUrl, req, maxHops = 5) {
       });
       clearTimeout(timer);
 
-      // Varsa gelen Set-Cookie başlıklarını sonraki adıma taşı
       const setCookie = upstreamRes.headers.get('set-cookie');
       if (setCookie) {
         const parsedCookie = setCookie.split(';')[0];
         cookieJar = cookieJar ? `${cookieJar}; ${parsedCookie}` : parsedCookie;
       }
 
-      // 301 / 302 / 303 / 307 / 308 yönlendirmesini tarayıcıya yansıtmadan sunucuda takip et
       if (upstreamRes.status >= 300 && upstreamRes.status < 400) {
         const location = upstreamRes.headers.get('location');
         if (!location) {
@@ -790,7 +1108,7 @@ async function handleChartRoute(req, res) {
       return res.status(upstreamRes.status).send(buf);
     }
 
-    // 3. Upstream döngüye girerse veya erişilemezse asla 302/502 verme; yerleşik grafiği döndür
+    // 3. Upstream döngüye girerse veya erişilemezse yerleşik grafiği döndür
     const fallbackHtml = renderBuiltInFallbackChartHtml(req.query.symbol, req.query.interval || req.query.resolution);
     res.removeHeader('X-Frame-Options');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -829,7 +1147,6 @@ function handleProxyRes(proxyRes) {
   delete proxyRes.headers['content-security-policy'];
   delete proxyRes.headers['content-security-policy-report-only'];
 
-  // Alt varlık isteklerinde döngüye sebep olacak 301/302 Location başlıklarını temizle
   if (proxyRes.headers.location) {
     delete proxyRes.headers['location'];
   }
