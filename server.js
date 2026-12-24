@@ -1,5 +1,6 @@
 const express = require('express');
 const http = require('http');
+const tls = require('tls');
 const path = require('path');
 const fs = require('fs');
 
@@ -559,7 +560,7 @@ const DMCHARTS_INJECTED_BRIDGE = `
 `;
 
 // =============================================================================
-// 4. ANA SAYFA VE DMCHARTS /chart/* PROXY ROTALARI (SIFIR 302 DÖNGÜSÜ)
+// 4. ANA SAYFA VE DMCHARTS PROXY ROTALARI (/chart/*, /assets/*, /dmx/*, WS)
 // =============================================================================
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
@@ -574,7 +575,7 @@ app.all('/cdn-cgi/*', (req, res) => {
   res.status(204).end();
 });
 
-// /chart ve /chart/* isteklerini tarayıcıya 302 döndürmeden doğrudan upstream'den sun
+// /chart/* ve DMCharts'ın kök dizinden çektiği tüm JS/CSS/Asset/API isteklerini proxy'le
 async function handleDmChartsProxy(req, res) {
   const qsIndex = req.originalUrl.indexOf('?');
   let qs = qsIndex !== -1 ? req.originalUrl.slice(qsIndex) : '';
@@ -582,9 +583,17 @@ async function handleDmChartsProxy(req, res) {
     const params = new URLSearchParams(qs.slice(1));
     if (params.has('symbol')) {
       params.set('symbol', normalizeDmChartSymbol(params.get('symbol')));
-      qs = `?${params.toString()}`;
     }
+    if (params.get('exchange') && String(params.get('exchange')).toUpperCase() === 'OKX') {
+      const symVal = String(params.get('symbol') || params.get('asset') || '').toUpperCase();
+      if (/^X[A-Z0-9]{2,}/.test(symVal) && !STANDARD_OKX_X_COINS.has(symVal.replace(/USDT.*$/, ''))) {
+        params.delete('exchange');
+      }
+    }
+    const serialized = params.toString();
+    qs = serialized ? `?${serialized}` : '';
   }
+
   const basePath = req.path === '/chart' ? '/chart/' : req.path;
   const upstreamUrl = `${DM_CHARTS_ORIGIN}${basePath}${qs}`;
 
@@ -622,7 +631,7 @@ async function handleDmChartsProxy(req, res) {
     res.removeHeader('X-Frame-Options');
     res.removeHeader('Content-Security-Policy');
 
-    if (contentType.includes('text/html')) {
+    if (contentType.includes('text/html') && req.path.startsWith('/chart')) {
       let html = await upstreamRes.text();
       if (html.includes('<head>')) {
         html = html.replace('<head>', `<head>${DMCHARTS_INJECTED_BRIDGE}`);
@@ -653,23 +662,55 @@ async function handleDmChartsProxy(req, res) {
 
 app.all(['/chart', '/chart/*'], handleDmChartsProxy);
 
-// Statik dosyalar (varsa)
-app.use(express.static(__dirname, { redirect: false }));
+// Yerel diskte varsa statik dosyaları sun, yoksa DMCharts asset/API proxy'sine aktar
+app.use(express.static(__dirname, { index: false, redirect: false }));
+app.all('*', handleDmChartsProxy);
 
-// HTTP & WebSocket sunucusunu başlat
+// HTTP & WebSocket sunucusunu başlat (DMCharts WS akışlarını dmcharts.com'a tünelle)
 const server = http.createServer(app);
 
-server.on('upgrade', (req, socket) => {
-  try {
-    socket.write(
-      'HTTP/1.1 503 Service Unavailable\r\n' +
-      'Connection: close\r\n' +
-      'Content-Type: text/plain\r\n' +
-      'Retry-After: 10\r\n\r\n' +
-      'Direct WebSocket stream active on client'
-    );
-    socket.destroy();
-  } catch {}
+server.on('upgrade', (req, clientSocket, head) => {
+  clientSocket.on('error', () => {});
+
+  const upstreamSocket = tls.connect(
+    { host: 'dmcharts.com', port: 443, servername: 'dmcharts.com' },
+    () => {
+      const forwardLines = [`${req.method} ${req.url} HTTP/${req.httpVersion}`];
+      for (const [key, val] of Object.entries(req.headers)) {
+        const lower = key.toLowerCase();
+        if (
+          lower === 'host' ||
+          lower === 'origin' ||
+          lower.startsWith('x-forwarded-') ||
+          lower === 'forwarded'
+        ) {
+          continue;
+        }
+        if (Array.isArray(val)) {
+          val.forEach((v) => forwardLines.push(`${key}: ${v}`));
+        } else if (val !== undefined) {
+          forwardLines.push(`${key}: ${val}`);
+        }
+      }
+      forwardLines.push('Host: dmcharts.com');
+      forwardLines.push('Origin: https://dmcharts.com');
+      forwardLines.push('', '');
+
+      upstreamSocket.write(forwardLines.join('\r\n'));
+      if (head && head.length > 0) {
+        upstreamSocket.write(head);
+      }
+
+      upstreamSocket.pipe(clientSocket);
+      clientSocket.pipe(upstreamSocket);
+    }
+  );
+
+  upstreamSocket.on('error', () => {
+    try {
+      clientSocket.destroy();
+    } catch {}
+  });
 });
 
 server.listen(PORT, () => {
