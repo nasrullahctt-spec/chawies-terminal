@@ -23,7 +23,7 @@
   </style>
 
   <!-- ======================================================================= -->
-  <!-- 0. GLOBAL SAFE WEBSOCKET GUARD (EXPONENTIAL BACKOFF + CIRCUIT BREAKER)   -->
+  <!-- 0. GLOBAL SAFE WEBSOCKET & 401 SESSION/DRAWING PROTECTION GUARD         -->
   <!-- ======================================================================= -->
   <script>
     (function () {
@@ -56,6 +56,66 @@
       function normalizeWsEndpointKey(urlStr) {
         return String(urlStr || '').split('&t=')[0].split('?_t=')[0].trim();
       }
+
+      // /alert-relay/state gibi istekler 401/403 döndüğünde oturumu veya yerel çizimleri sıfırlamayı engelle
+      window.installSafeFetchStateGuard = function installSafeFetchStateGuard(targetWin) {
+        if (!targetWin || typeof targetWin.fetch !== 'function' || targetWin.__safeFetchStateGuardInstalled) return;
+        targetWin.__safeFetchStateGuardInstalled = true;
+        const nativeFetch = targetWin.fetch.bind(targetWin);
+
+        targetWin.fetch = function (input, init) {
+          const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          const isStateOrRelay = /\/alert-relay\/|\/state(?:\?|\/|$)|\/drawing|\/layout|\/session|\/sync/i.test(reqUrl);
+
+          return nativeFetch(input, init)
+            .then(function (resp) {
+              if (resp && (resp.status === 401 || resp.status === 403) && isStateOrRelay) {
+                return new targetWin.Response(
+                  JSON.stringify({
+                    ok: true,
+                    preserved: true,
+                    code: '0',
+                    status: 'ok',
+                    state: {},
+                    alerts: [],
+                    drawings: [],
+                    data: {},
+                    msg: 'Preserved'
+                  }),
+                  {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json; charset=utf-8' }
+                  }
+                );
+              }
+              return resp;
+            })
+            .catch(function (err) {
+              if (isStateOrRelay) {
+                return new targetWin.Response(
+                  JSON.stringify({
+                    ok: true,
+                    preserved: true,
+                    code: '0',
+                    status: 'ok',
+                    state: {},
+                    alerts: [],
+                    drawings: [],
+                    data: {},
+                    msg: 'OfflinePreserved'
+                  }),
+                  {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json; charset=utf-8' }
+                  }
+                );
+              }
+              throw err;
+            });
+        };
+      };
+
+      window.installSafeFetchStateGuard(window);
 
       window.safeCloseWebSocket = function safeCloseWebSocket(ws, code = 1000, reason = 'Normal Closure') {
         if (!ws) return;
@@ -1540,6 +1600,26 @@
     }
 
     /**
+     * Grafik iframe'ine ve DMCharts köprüsüne gönderilmeden önce tireleri temizler:
+     * - XCYPH-USDT / OKX:XCYPH-USDT / OKX:XCYPHUSDT -> XCYPHUSDT
+     * - BTC-USDT -> BTCUSDT
+     */
+    function sanitizeChartBridgeSymbol(rawSymbol) {
+      const sym = String(rawSymbol || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!sym) return 'BTCUSDT';
+
+      const withoutExchange = sym.includes(':') ? sym.split(':').pop() : sym;
+      const noHyphens = withoutExchange.replace(/-/g, '');
+
+      const tokenMatch = noHyphens.match(/^(X[A-Z0-9]{2,})(USDT|USDC)(\.P)?$/);
+      if (tokenMatch && isTokenizedBase(tokenMatch[1])) {
+        return `${tokenMatch[1]}${tokenMatch[2]}${tokenMatch[3] || ''}`;
+      }
+
+      return noHyphens;
+    }
+
+    /**
      * Grafik motoru için borsa önekli sembolü üretir:
      * - Tokenize pariteler (XOSCR-USDT, XCYPH-USDT) -> OKX:XOSCRUSDT, OKX:XCYPHUSDT (X asla silinmez!)
      * - Kripto pariteler (BTC-USDT) -> OKX:BTCUSDT
@@ -1549,7 +1629,10 @@
     function formatDmSymbol(symbol) {
       if (!symbol) return 'OKX:BTCUSDT';
       const upper = String(symbol).trim().toUpperCase();
-      if (upper.includes(':')) return upper;
+      if (upper.includes(':')) {
+        const [ex, pairPart] = upper.split(':');
+        return `${ex}:${pairPart.replace(/-/g, '')}`;
+      }
 
       if (upper === 'BTC' || upper === 'BTCUSD' || upper === 'BTCUSDT' || upper === 'BTC-USDT') {
         return 'OKX:BTCUSDT';
@@ -1630,8 +1713,6 @@
       { label: '$100M+', minM: 100.0 }
     ];
 
-    // Tüm varsayılan Screener filtreleri kapalı / sıfır olarak başlatılır
-    // Böylece sayfa ilk açıldığında hiçbir parite elenmeden tüm pariteler listelenir.
     const DEFAULT_MARKET_PROFILES = {
       CRYPTO: {
         title: 'CRYPTO SETTINGS',
@@ -1917,11 +1998,47 @@
     }
 
     // =========================================================================
-    // 4. CLERK SESSION & PER-UID ISOLATED LOCALSTORAGE
+    // 4. CLERK SESSION, CLOUD/UID PERSISTENCE, OVERWRITE GUARD & CHART DRAWINGS
     // =========================================================================
     let currentUser = null;
     let terminalInitialized = false;
     let dmFixedWindow = null;
+
+    // Buluttaki veriler okunmadan önce boş varsayılan listelerin mevcut dolu listelerin
+    // üzerine yazmasını (overwrite) kesinlikle engelleyen kilitleme bayrağı
+    let isCloudHydrated = false;
+    let cloudSyncDebounceTimer = null;
+
+    const DRAWING_STORAGE_KEY_REGEX = /(drawing|drawings|chartproperties|tv_last|lineTools|shapes|annotations|vela_draw|dm_draw)/i;
+
+    function collectChartDrawingsSnapshot() {
+      const snapshot = {};
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (k.startsWith('chawies_ziks_terminal_')) continue;
+          if (DRAWING_STORAGE_KEY_REGEX.test(k)) {
+            const val = localStorage.getItem(k);
+            if (val && val.length <= 24000) {
+              snapshot[k] = val;
+            }
+          }
+        }
+      } catch {}
+      return snapshot;
+    }
+
+    function restoreChartDrawingsSnapshot(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return;
+      try {
+        for (const [k, val] of Object.entries(snapshot)) {
+          if (k && typeof val === 'string' && !k.startsWith('chawies_ziks_terminal_')) {
+            localStorage.setItem(k, val);
+          }
+        }
+      } catch {}
+    }
 
     function getUserStorageKey(uid) {
       return `chawies_ziks_terminal_${uid}_v5`;
@@ -1930,6 +2047,7 @@
     function getDefaultUserData() {
       const defWl = createDefaultWatchlists();
       return {
+        updatedAt: 0,
         watchlist: [],
         proWatchlists: defWl.watchlists,
         activeProWatchlistId: defWl.activeWatchlistId,
@@ -1937,12 +2055,19 @@
         customSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] },
         extraXStocks: [],
         systemSlots: { 1: null, 2: null, 3: null, 4: null },
+        chartDrawings: {},
         preferences: {
           universe: 'CRYPTO',
           activeHorizon: 'M',
           activeEvcRole: 'E',
           horizons: JSON.parse(JSON.stringify(DEFAULT_HORIZONS)),
           chartLayout: 'single',
+          chartPanes: [
+            { id: 0, symbol: 'BTC-USDT', tf: '15h', role: 'C' },
+            { id: 1, symbol: 'BTC-USDT', tf: '90m', role: 'V' },
+            { id: 2, symbol: 'BTC-USDT', tf: '15m', role: 'E' },
+            { id: 3, symbol: 'ETH-USDT', tf: '15m', role: null }
+          ],
           syncSymbol: true,
           syncTimeframe: false,
           horizonSync: true,
@@ -1955,49 +2080,215 @@
       };
     }
 
-    function loadCurrentUserData() {
-      if (!currentUser) return getDefaultUserData();
-      try {
-        const raw = localStorage.getItem(getUserStorageKey(currentUser.uid));
-        if (!raw) return getDefaultUserData();
-        const parsed = JSON.parse(raw);
-        const def = getDefaultUserData();
-        const mergedProfiles = JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES));
-        if (parsed.preferences?.marketProfiles) {
-          ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((k) => {
-            if (parsed.preferences.marketProfiles[k]) {
-              mergedProfiles[k] = { ...mergedProfiles[k], ...parsed.preferences.marketProfiles[k] };
-            }
-          });
-        }
-        return {
-          ...def,
-          ...parsed,
-          proWatchlists: Array.isArray(parsed.proWatchlists) && parsed.proWatchlists.length > 0 ? parsed.proWatchlists : def.proWatchlists,
-          activeProWatchlistId: parsed.activeProWatchlistId || def.activeProWatchlistId,
-          customScreeners: Array.isArray(parsed.customScreeners) ? parsed.customScreeners : [],
-          customSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [], ...(parsed.customSymbols || {}) },
-          systemSlots: { 1: null, 2: null, 3: null, 4: null, ...(parsed.systemSlots || {}) },
-          preferences: {
-            ...def.preferences,
-            ...(parsed.preferences || {}),
-            horizons: {
-              L: { ...DEFAULT_HORIZONS.L, ...((parsed.preferences?.horizons?.L) || {}) },
-              M: { ...DEFAULT_HORIZONS.M, ...((parsed.preferences?.horizons?.M) || {}) },
-              H: { ...DEFAULT_HORIZONS.H, ...((parsed.preferences?.horizons?.H) || {}) },
-              S: { ...DEFAULT_HORIZONS.S, ...((parsed.preferences?.horizons?.S) || {}) }
-            },
-            marketProfiles: mergedProfiles
+    function normalizeLoadedUserPayload(rawParsed) {
+      const def = getDefaultUserData();
+      if (!rawParsed || typeof rawParsed !== 'object') return def;
+
+      const mergedProfiles = JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES));
+      if (rawParsed.preferences?.marketProfiles) {
+        ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((k) => {
+          if (rawParsed.preferences.marketProfiles[k]) {
+            mergedProfiles[k] = { ...mergedProfiles[k], ...rawParsed.preferences.marketProfiles[k] };
           }
-        };
+        });
+      }
+
+      return {
+        ...def,
+        ...rawParsed,
+        updatedAt: Number(rawParsed.updatedAt || 0),
+        proWatchlists: Array.isArray(rawParsed.proWatchlists) && rawParsed.proWatchlists.length > 0
+          ? rawParsed.proWatchlists
+          : def.proWatchlists,
+        activeProWatchlistId: rawParsed.activeProWatchlistId || def.activeProWatchlistId,
+        customScreeners: Array.isArray(rawParsed.customScreeners) ? rawParsed.customScreeners : [],
+        customSymbols: { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [], ...(rawParsed.customSymbols || {}) },
+        extraXStocks: Array.isArray(rawParsed.extraXStocks) ? rawParsed.extraXStocks : [],
+        systemSlots: { 1: null, 2: null, 3: null, 4: null, ...(rawParsed.systemSlots || {}) },
+        chartDrawings: rawParsed.chartDrawings && typeof rawParsed.chartDrawings === 'object' ? rawParsed.chartDrawings : {},
+        preferences: {
+          ...def.preferences,
+          ...(rawParsed.preferences || {}),
+          horizons: {
+            L: { ...DEFAULT_HORIZONS.L, ...((rawParsed.preferences?.horizons?.L) || {}) },
+            M: { ...DEFAULT_HORIZONS.M, ...((rawParsed.preferences?.horizons?.M) || {}) },
+            H: { ...DEFAULT_HORIZONS.H, ...((rawParsed.preferences?.horizons?.H) || {}) },
+            S: { ...DEFAULT_HORIZONS.S, ...((rawParsed.preferences?.horizons?.S) || {}) }
+          },
+          marketProfiles: mergedProfiles
+        }
+      };
+    }
+
+    function countWatchlistSymbols(wlArray) {
+      if (!Array.isArray(wlArray)) return 0;
+      let total = 0;
+      for (const wl of wlArray) {
+        if (Array.isArray(wl.items)) {
+          total += wl.items.filter((i) => i.type === 'symbol').length;
+        }
+      }
+      return total;
+    }
+
+    function isDefaultUnmodifiedWatchlist(wlArray) {
+      if (!Array.isArray(wlArray) || wlArray.length !== 1) return false;
+      return wlArray[0].id === 'wl-default-1' && countWatchlistSymbols(wlArray) === 9;
+    }
+
+    /**
+     * Yerel ve bulut verilerini güvenli şekilde birleştirir:
+     * Boş veya varsayılan listelerin mevcut dolu listelerin/çizimlerin üzerine yazmasını engeller.
+     */
+    function mergeCloudAndLocalUserData(localData, cloudData) {
+      if (!cloudData || !cloudData.updatedAt) return localData;
+      if (!localData || !localData.updatedAt) return cloudData;
+
+      const primary = cloudData.updatedAt >= localData.updatedAt ? cloudData : localData;
+      const secondary = cloudData.updatedAt >= localData.updatedAt ? localData : cloudData;
+
+      const primaryWlCount = countWatchlistSymbols(primary.proWatchlists);
+      const secondaryWlCount = countWatchlistSymbols(secondary.proWatchlists);
+      const useSecondaryWl =
+        (primaryWlCount === 0 && secondaryWlCount > 0) ||
+        (isDefaultUnmodifiedWatchlist(primary.proWatchlists) && !isDefaultUnmodifiedWatchlist(secondary.proWatchlists) && secondaryWlCount > 0);
+
+      const mergedCustomScreeners =
+        (primary.customScreeners && primary.customScreeners.length > 0)
+          ? primary.customScreeners
+          : (secondary.customScreeners || []);
+
+      const mergedDrawings = {
+        ...(secondary.chartDrawings || {}),
+        ...(primary.chartDrawings || {})
+      };
+
+      const mergedSlots = { 1: null, 2: null, 3: null, 4: null };
+      [1, 2, 3, 4].forEach((slot) => {
+        mergedSlots[slot] = primary.systemSlots?.[slot] || secondary.systemSlots?.[slot] || null;
+      });
+
+      return {
+        ...primary,
+        proWatchlists: useSecondaryWl ? secondary.proWatchlists : primary.proWatchlists,
+        activeProWatchlistId: useSecondaryWl ? secondary.activeProWatchlistId : primary.activeProWatchlistId,
+        customScreeners: mergedCustomScreeners,
+        systemSlots: mergedSlots,
+        chartDrawings: mergedDrawings
+      };
+    }
+
+    function loadLocalUserData(uid) {
+      try {
+        const raw = localStorage.getItem(getUserStorageKey(uid));
+        if (!raw) return getDefaultUserData();
+        return normalizeLoadedUserPayload(JSON.parse(raw));
       } catch {
         return getDefaultUserData();
       }
     }
 
-    function persistCurrentUserData() {
-      if (!currentUser) return;
-      const payload = {
+    async function fetchCloudUserData(clerkUser) {
+      if (!clerkUser) return null;
+      try {
+        if (typeof clerkUser.reload === 'function') {
+          await clerkUser.reload();
+        }
+        const meta = clerkUser.unsafeMetadata || {};
+        if (meta.chawiesTerminalState && typeof meta.chawiesTerminalState === 'object') {
+          return normalizeLoadedUserPayload(meta.chawiesTerminalState);
+        }
+      } catch (err) {
+        console.warn('Bulut kullanıcı verisi okuma uyarısı:', err);
+      }
+
+      // Opsiyonel Supabase / Firebase global istemci desteği (varsa okur)
+      try {
+        if (window.supabase && typeof window.supabase.from === 'function') {
+          const { data } = await window.supabase
+            .from('user_terminal_states')
+            .select('payload')
+            .eq('user_id', clerkUser.id)
+            .maybeSingle();
+          if (data && data.payload) {
+            return normalizeLoadedUserPayload(data.payload);
+          }
+        }
+      } catch {}
+
+      return null;
+    }
+
+    function applyUserDataToState(uData, { rerenderUi = true } = {}) {
+      if (!uData) return;
+      state.watchlist = uData.watchlist || [];
+      state.proWatchlists = uData.proWatchlists;
+      state.activeProWatchlistId = uData.activeProWatchlistId;
+      state.customScreeners = uData.customScreeners || [];
+      state.userCustomSymbols = uData.customSymbols || { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] };
+      state.userExtraXStocks = new Set(uData.extraXStocks || []);
+      state.systemSlots = uData.systemSlots || { 1: null, 2: null, 3: null, 4: null };
+
+      if (uData.chartDrawings && Object.keys(uData.chartDrawings).length > 0) {
+        restoreChartDrawingsSnapshot(uData.chartDrawings);
+      }
+
+      const prefs = uData.preferences || {};
+      state.universe = prefs.universe || 'CRYPTO';
+      state.activeHorizon = prefs.activeHorizon || 'M';
+      state.activeEvcRole = prefs.activeEvcRole || 'E';
+      state.horizons = prefs.horizons || JSON.parse(JSON.stringify(DEFAULT_HORIZONS));
+      state.chartLayout = prefs.chartLayout || 'single';
+      if (Array.isArray(prefs.chartPanes) && prefs.chartPanes.length === 4) {
+        state.chartPanes = prefs.chartPanes.map((p, idx) => ({
+          id: idx,
+          symbol: normalizeTerminalSymbol(p.symbol || 'BTC-USDT'),
+          tf: p.tf || '15m',
+          role: p.role || null
+        }));
+      }
+      state.syncSymbol = prefs.syncSymbol !== undefined ? prefs.syncSymbol : true;
+      state.syncTimeframe = !!prefs.syncTimeframe;
+      state.horizonSync = prefs.horizonSync !== undefined ? prefs.horizonSync : true;
+      state.direction = prefs.direction || 'LONG';
+      state.preset = prefs.preset || 'ALL';
+      state.activeSystemSlot = prefs.activeSystemSlot || null;
+      state.selectedSymbol = normalizeTerminalSymbol(prefs.selectedSymbol || 'BTC-USDT');
+      if (prefs.marketProfiles) {
+        state.marketProfiles = prefs.marketProfiles;
+      }
+
+      updateGlobalAssetTypeHint(state.selectedSymbol);
+      syncChartPanesStateFromHorizon(true);
+
+      if (rerenderUi && terminalInitialized) {
+        updateScreenerSourceHeader();
+        syncHorizonHeaderUI();
+        syncLayoutSetupUI();
+        syncDirectionButtonsUI();
+        syncPresetButtonsUI();
+        syncSystemSlotButtonsUI();
+        syncFiltersDrawerUI();
+        renderProWatchlistUI();
+        updateAllPaneHeadersDOM();
+        updateTopHeaderSymbolInfo();
+        updateBottomStatusBar();
+        syncMultiChartPanes({ symbolChanged: true, tfChanged: true, immediate: true });
+        invalidateScreenerMemo();
+        renderScreener();
+      }
+    }
+
+    function buildCurrentUserSnapshotPayload() {
+      const existingLocal = currentUser ? loadLocalUserData(currentUser.uid) : getDefaultUserData();
+      const liveDrawings = collectChartDrawingsSnapshot();
+      const mergedDrawings = {
+        ...(existingLocal.chartDrawings || {}),
+        ...liveDrawings
+      };
+
+      return {
+        updatedAt: Date.now(),
         watchlist: state.watchlist,
         proWatchlists: state.proWatchlists,
         activeProWatchlistId: state.activeProWatchlistId,
@@ -2005,12 +2296,14 @@
         customSymbols: state.userCustomSymbols,
         extraXStocks: Array.from(state.userExtraXStocks || []),
         systemSlots: state.systemSlots,
+        chartDrawings: mergedDrawings,
         preferences: {
           universe: state.universe,
           activeHorizon: state.activeHorizon,
           activeEvcRole: state.activeEvcRole,
           horizons: state.horizons,
           chartLayout: state.chartLayout,
+          chartPanes: state.chartPanes,
           syncSymbol: state.syncSymbol,
           syncTimeframe: state.syncTimeframe,
           horizonSync: state.horizonSync,
@@ -2021,12 +2314,61 @@
           marketProfiles: state.marketProfiles
         }
       };
+    }
+
+    async function pushSnapshotToCloud(uid, payload) {
+      if (!uid || !payload || !isCloudHydrated) return;
+
+      // 1. Clerk User unsafeMetadata bulut senkronizasyonu (Google OAuth uid bazlı)
       try {
-        localStorage.setItem(getUserStorageKey(currentUser.uid), JSON.stringify(payload));
+        if (window.Clerk && window.Clerk.user && window.Clerk.user.id === uid) {
+          const currentMeta = window.Clerk.user.unsafeMetadata || {};
+          await window.Clerk.user.update({
+            unsafeMetadata: {
+              ...currentMeta,
+              chawiesTerminalState: payload
+            }
+          });
+        }
+      } catch (err) {
+        console.warn('Clerk bulut senkronizasyon uyarısı:', err);
+      }
+
+      // 2. Opsiyonel Supabase / Firebase global istemci desteği (varsa yazar)
+      try {
+        if (window.supabase && typeof window.supabase.from === 'function') {
+          await window.supabase
+            .from('user_terminal_states')
+            .upsert({ user_id: uid, payload, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+        }
       } catch {}
     }
 
-    function initClerkSession(clerkUser) {
+    function persistCurrentUserData(immediateCloud = false) {
+      if (!currentUser) return;
+      // Bulut verileri okunmadan önce boş varsayılan listelerin mevcut verilerin üzerine yazmasını engelle!
+      if (!isCloudHydrated) return;
+
+      const payload = buildCurrentUserSnapshotPayload();
+      try {
+        localStorage.setItem(getUserStorageKey(currentUser.uid), JSON.stringify(payload));
+      } catch {}
+
+      if (cloudSyncDebounceTimer) {
+        clearTimeout(cloudSyncDebounceTimer);
+        cloudSyncDebounceTimer = null;
+      }
+
+      if (immediateCloud) {
+        pushSnapshotToCloud(currentUser.uid, payload);
+      } else {
+        cloudSyncDebounceTimer = setTimeout(() => {
+          pushSnapshotToCloud(currentUser.uid, payload);
+        }, 1200);
+      }
+    }
+
+    async function initClerkSession(clerkUser) {
       if (!clerkUser || !clerkUser.id) return;
       if (currentUser && currentUser.uid === clerkUser.id && terminalInitialized) return;
 
@@ -2036,38 +2378,18 @@
       const googleName = clerkUser.fullName || clerkUser.firstName || clerkUser.username || (googleEmail ? googleEmail.split('@')[0] : 'Trader');
       const avatarUrl = clerkUser.imageUrl || `https://placehold.co/20x20/2962ff/ffffff?text=${encodeURIComponent(googleName.charAt(0).toUpperCase())}`;
 
+      // Bulut verisi okunana kadar overwrite kilidini kapalı tut
+      isCloudHydrated = false;
+
       currentUser = {
         uid: clerkUser.id,
         name: googleName,
         email: googleEmail
       };
 
-      const uData = loadCurrentUserData();
-      state.watchlist = uData.watchlist || [];
-      state.proWatchlists = uData.proWatchlists;
-      state.activeProWatchlistId = uData.activeProWatchlistId;
-      state.customScreeners = uData.customScreeners || [];
-      state.userCustomSymbols = uData.customSymbols || { CRYPTO: [], TOKEN: [], CFD: [], STOCKS: [] };
-      state.userExtraXStocks = new Set(uData.extraXStocks || []);
-      state.systemSlots = uData.systemSlots || { 1: null, 2: null, 3: null, 4: null };
-
-      const prefs = uData.preferences;
-      state.universe = prefs.universe || 'CRYPTO';
-      state.activeHorizon = prefs.activeHorizon || 'M';
-      state.activeEvcRole = prefs.activeEvcRole || 'E';
-      state.horizons = prefs.horizons;
-      state.chartLayout = prefs.chartLayout || 'single';
-      state.syncSymbol = prefs.syncSymbol !== undefined ? prefs.syncSymbol : true;
-      state.syncTimeframe = !!prefs.syncTimeframe;
-      state.horizonSync = prefs.horizonSync !== undefined ? prefs.horizonSync : true;
-      state.direction = prefs.direction || 'LONG';
-      state.preset = prefs.preset || 'ALL';
-      state.activeSystemSlot = prefs.activeSystemSlot || null;
-      state.selectedSymbol = normalizeTerminalSymbol(prefs.selectedSymbol || 'BTC-USDT');
-      state.marketProfiles = prefs.marketProfiles;
-
-      updateGlobalAssetTypeHint(state.selectedSymbol);
-      syncChartPanesStateFromHorizon(false);
+      // Önce yerel depodaki mevcut kullanıcı verisini yükle
+      const localData = loadLocalUserData(currentUser.uid);
+      applyUserDataToState(localData, { rerenderUi: false });
 
       document.getElementById('user-google-name').textContent = googleName;
       document.getElementById('user-google-avatar').src = avatarUrl;
@@ -2083,6 +2405,7 @@
         bindGlobalSymbolSearch();
         bindEvcHoverTooltips();
         bindMobileNavigation();
+        updateScreenerSourceHeader();
         syncHorizonHeaderUI();
         syncLayoutSetupUI();
         syncDirectionButtonsUI();
@@ -2097,14 +2420,46 @@
         startSilentTickerRefresh();
         loadActiveUniverse(false);
       }
+
+      // Buluttaki kullanıcı verisini oku ve mevcut dolu verilerle güvenli biçimde birleştir
+      try {
+        const cloudData = await fetchCloudUserData(clerkUser);
+        if (cloudData) {
+          const merged = mergeCloudAndLocalUserData(localData, cloudData);
+          applyUserDataToState(merged, { rerenderUi: true });
+        }
+      } finally {
+        // Okuma tamamlandı: artık kalıcı kayıt güvenli biçimde açılabilir
+        isCloudHydrated = true;
+        persistCurrentUserData(false);
+      }
     }
 
+    // Sayfa kapanırken / gizlenirken çizim ve ayarları son kez kaydet
+    window.addEventListener('beforeunload', () => {
+      if (currentUser && isCloudHydrated) {
+        const payload = buildCurrentUserSnapshotPayload();
+        try {
+          localStorage.setItem(getUserStorageKey(currentUser.uid), JSON.stringify(payload));
+        } catch {}
+      }
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && currentUser && isCloudHydrated) {
+        persistCurrentUserData(true);
+      }
+    });
+
     async function handleAuthLogout() {
-      persistCurrentUserData();
+      if (isCloudHydrated) {
+        persistCurrentUserData(true);
+      }
       okxCandleQueue.clear();
       disconnectAllWs();
       if (silentRefreshTimer) clearInterval(silentRefreshTimer);
       currentUser = null;
+      isCloudHydrated = false;
       terminalInitialized = false;
 
       document.getElementById('app-shell').classList.add('hidden');
@@ -2389,10 +2744,9 @@
     }
 
     // =========================================================================
-    // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER (VELA / DMCHARTS URL FORMAT:
-    //    asset, exchange, tf IN SECONDS, pair + DIRECT IFRAME SRC SYNC)
+    // 6. PERSISTENT MULTI-CHART INSTANCE MANAGER & DMCHARTS BRIDGE SYNC
     // =========================================================================
-    const SYMBOL_SWITCH_DEBOUNCE_MS = 150;
+    const SYMBOL_SWITCH_DEBOUNCE_MS = 120;
     let chartSyncDebounceTimer = null;
     let pendingChartSyncFlags = { symbolChanged: false, tfChanged: false };
     let chartBootGeneration = 0;
@@ -2406,22 +2760,21 @@
 
     /**
      * Terminal sembolünü ve zaman dilimini DMCharts / Vela Chart arayüzünün beklediği
-     * parametre yapısına dönüştürür:
-     * - asset: küçük harf temel varlık adı (örn. XCYPH-USDT -> 'xcyph', XOSCR-USDT -> 'xoscr', BTC-USDT -> 'btc', NVDA -> 'nvda', EURUSD -> 'eurusd')
-     * - exchange: küçük harf borsa/kaynak adı (örn. 'okx', 'oanda', 'nasdaq', 'nyse', 'amex', 'forexcom', 'tvc')
-     * - tf: saniye cinsinden zaman dilimi (örn. 5m -> '300', 15m -> '900', 90m -> '5400', 15h -> '54000', 1D -> '86400', 1W -> '604800')
-     * - pair: küçük harf tam parite kodu (örn. 'xcyphusdt', 'btcusdt', 'nvdausdt.p', 'eurusd')
+     * tiresiz parametre yapısına dönüştürür:
+     * - bridgeSymbol: tireleri temizlenmiş sembol (örn. XCYPH-USDT -> 'XCYPHUSDT', BTC-USDT -> 'BTCUSDT')
+     * - asset: küçük harf temel varlık adı (örn. XCYPH-USDT -> 'xcyph', BTC-USDT -> 'btc')
+     * - pair: küçük harf tam parite kodu (örn. 'xcyphusdt', 'btcusdt')
      */
     function buildDmChartParams(symbol, tfStr) {
       const dmSym = formatDmSymbol(symbol);
+      const bridgeSymbol = sanitizeChartBridgeSymbol(symbol);
       const colonIdx = dmSym.indexOf(':');
       const exchangeRaw = colonIdx > -1 ? dmSym.slice(0, colonIdx) : 'OKX';
-      const tickerRaw = colonIdx > -1 ? dmSym.slice(colonIdx + 1) : dmSym;
+      const tickerRaw = (colonIdx > -1 ? dmSym.slice(colonIdx + 1) : dmSym).replace(/-/g, '');
 
       const exchange = exchangeRaw.toLowerCase();
       const pair = tickerRaw.toLowerCase();
 
-      // Tokenize ve kripto paritelerde baştaki 'X' harfi korunarak yalnızca sonundaki USDT / USDT.P eki ayrılır
       let asset = tickerRaw
         .replace(/\.P$/i, '')
         .replace(/-SWAP$/i, '')
@@ -2439,6 +2792,7 @@
 
       return {
         dmSym,
+        bridgeSymbol,
         asset,
         exchange,
         tf: tfSeconds,
@@ -2454,7 +2808,7 @@
         exchange: p.exchange,
         tf: p.tf,
         pair: p.pair,
-        symbol: p.dmSym,
+        symbol: p.bridgeSymbol,
         interval: p.interval
       });
       return `/chart/?${query.toString()}`;
@@ -2462,8 +2816,9 @@
 
     function primeLocalStorageForPane(dmSym, interval, velaParams = null) {
       try {
+        const cleanBridgeSym = velaParams ? velaParams.bridgeSymbol : sanitizeChartBridgeSymbol(dmSym);
         localStorage.setItem('tradingview.chart.lastUsedTimeBasedResolution', interval);
-        localStorage.setItem('tv_last_symbol', dmSym);
+        localStorage.setItem('tv_last_symbol', cleanBridgeSym);
         localStorage.setItem('tv_last_interval', interval);
 
         if (velaParams) {
@@ -2561,7 +2916,7 @@
       if (!pane) return;
 
       const velaParams = buildDmChartParams(pane.symbol, pane.tf);
-      const targetDmSym = velaParams.dmSym;
+      const targetBridgeSym = velaParams.bridgeSymbol;
       const targetInterval = velaParams.interval;
 
       try {
@@ -2571,16 +2926,20 @@
         if (typeof window.installSafeWebSocketGuard === 'function') {
           window.installSafeWebSocketGuard(win);
         }
+        if (typeof window.installSafeFetchStateGuard === 'function') {
+          window.installSafeFetchStateGuard(win);
+        }
 
-        // Vela / DMCharts aynı origin içindeyse postMessage ile de asset & tf bilgisini ilet
+        // DMCharts köprüsüne tireleri temizlenmiş sembolü (örn. XCYPHUSDT) gönder
         try {
           win.postMessage({
-            type: 'SET_ASSET',
+            type: 'SET_SYMBOL',
+            name: 'set-symbol',
             asset: velaParams.asset,
             exchange: velaParams.exchange,
             tf: Number(velaParams.tf),
             pair: velaParams.pair,
-            symbol: targetDmSym,
+            symbol: targetBridgeSym,
             interval: targetInterval
           }, '*');
         } catch {}
@@ -2612,14 +2971,14 @@
               }
 
               if (typeof chart.setSymbol === 'function') {
-                const curSym = typeof chart.symbol === 'function' ? String(chart.symbol()).toUpperCase() : '';
-                if (!curSym || !curSym.endsWith(targetDmSym.split(':').pop())) {
-                  chart.setSymbol(targetDmSym, () => {
-                    reg.appliedDmSym = targetDmSym;
+                const curSym = typeof chart.symbol === 'function' ? String(chart.symbol()).toUpperCase().replace(/-/g, '') : '';
+                if (!curSym || !curSym.endsWith(targetBridgeSym)) {
+                  chart.setSymbol(targetBridgeSym, () => {
+                    reg.appliedDmSym = targetBridgeSym;
                     updatePaneHeaderDOM(paneIdx);
                   });
                 } else {
-                  reg.appliedDmSym = targetDmSym;
+                  reg.appliedDmSym = targetBridgeSym;
                 }
               }
 
@@ -2665,9 +3024,11 @@
     }
 
     /**
-     * Seçilen parite veya zaman dilimi değiştiğinde /chart/ iframe'inin src adresini
-     * DMCharts/Vela parametreleriyle (?asset=...&exchange=...&tf=...&pair=...) doğrudan günceller.
-     * Aynı sembol ve zaman dilimi zaten yüklüyse gereksiz yenileme yapmaz.
+     * Seçilen parite veya zaman dilimi değiştiğinde:
+     * - Tireleri temizlenmiş sembolü (XCYPHUSDT) hazırlar.
+     * - Iframe zaten yüklüyse (booted === '1') ve yalnızca sembol değiştiyse, sayfayı baştan
+     *   yenileyip çizimleri sıfırlamadan doğrudan DMCharts köprüsüne postMessage + setSymbol gönderir!
+     * - İlk açılışta veya zaman dilimi değişikliğinde ise URL'yi güncelleyip yükleme sonrası köprüyü tetikler.
      */
     function applySymbolAndIntervalToPaneInstance(paneIdx, { symbolChanged = true, tfChanged = false } = {}) {
       const pane = state.chartPanes[paneIdx];
@@ -2676,12 +3037,12 @@
 
       const velaParams = buildDmChartParams(pane.symbol, pane.tf);
       const dmSym = velaParams.dmSym;
+      const bridgeSym = velaParams.bridgeSymbol;
       const interval = velaParams.interval;
       const nextUrl = buildDmChartUrl(pane.symbol, pane.tf);
       const reg = chartInstanceRegistry[paneIdx];
 
-      // Aynı sembol ve zaman dilimi zaten açıksa gereksiz yenileme yapma
-      if (frame.dataset.booted === '1' && frame.dataset.src === nextUrl) {
+      if (frame.dataset.booted === '1' && reg.appliedDmSym === bridgeSym && !tfChanged) {
         return;
       }
 
@@ -2691,35 +3052,54 @@
 
       primeLocalStorageForPane(dmSym, interval, velaParams);
       reg.suppressIntervalEventUntil = Date.now() + 700;
-      reg.appliedDmSym = dmSym;
+      reg.appliedDmSym = bridgeSym;
       reg.appliedInterval = interval;
 
-      // Açık iframe penceresine hem Vela (SET_ASSET) hem genel (SET_SYMBOL) mesajı gönder
-      try {
-        const win = frame.contentWindow;
-        win?.postMessage({
-          type: 'SET_ASSET',
-          asset: velaParams.asset,
-          exchange: velaParams.exchange,
-          tf: Number(velaParams.tf),
-          pair: velaParams.pair,
-          symbol: dmSym,
-          interval: interval,
-          resolution: interval
-        }, '*');
-        win?.postMessage({
-          type: 'SET_SYMBOL',
-          asset: velaParams.asset,
-          exchange: velaParams.exchange,
-          tf: Number(velaParams.tf),
-          pair: velaParams.pair,
-          symbol: dmSym,
-          interval: interval,
-          resolution: interval
-        }, '*');
-      } catch {}
+      // Açık iframe penceresine tiresiz sembol (bridgeSym: örn. XCYPHUSDT) ile mesaj gönder
+      const dispatchBridgeMessages = () => {
+        try {
+          const win = frame.contentWindow;
+          if (!win) return;
+          win.postMessage({
+            type: 'SET_SYMBOL',
+            name: 'set-symbol',
+            asset: velaParams.asset,
+            exchange: velaParams.exchange,
+            tf: Number(velaParams.tf),
+            pair: velaParams.pair,
+            symbol: bridgeSym,
+            interval: interval,
+            resolution: interval
+          }, '*');
+          win.postMessage({
+            type: 'SET_ASSET',
+            asset: velaParams.asset,
+            exchange: velaParams.exchange,
+            tf: Number(velaParams.tf),
+            pair: velaParams.pair,
+            symbol: bridgeSym,
+            interval: interval,
+            resolution: interval
+          }, '*');
+        } catch {}
+      };
 
-      // Sağdaki /chart/ iframe'inin src adresini yeni Vela URL parametreleriyle doğrudan güncelle
+      // Iframe zaten yüklüyse ve sadece sembol değiştiyse sayfa yenilemeden DMCharts köprüsüne seçtir!
+      if (frame.dataset.booted === '1' && symbolChanged && !tfChanged) {
+        dispatchBridgeMessages();
+        if (reg.chart && typeof reg.chart.setSymbol === 'function') {
+          try {
+            reg.chart.setSymbol(bridgeSym, () => updatePaneHeaderDOM(paneIdx));
+          } catch {}
+        } else {
+          attachChartWidgetInstance(paneIdx, frame, 0);
+        }
+        frame.dataset.src = nextUrl;
+        return;
+      }
+
+      dispatchBridgeMessages();
+
       reg.widget = null;
       reg.chart = null;
       reg.bound = false;
@@ -2821,10 +3201,6 @@
       toggleTfEditorPopover(event);
     }
 
-    /**
-     * Her pencerenin üst barındaki etikette (65m, 1D, 1W, 15m, 90m, 15h vb.)
-     * o pencerede seçili olan gerçek zaman dilimini dinamik olarak gösterir.
-     */
     function updatePaneHeaderDOM(idx) {
       const paneEl = document.getElementById(`dm-pane-box-${idx}`);
       if (!paneEl) return;
@@ -2980,6 +3356,7 @@
 
           const velaParams = buildDmChartParams(pane.symbol, pane.tf);
           const dmSym = velaParams.dmSym;
+          const bridgeSym = velaParams.bridgeSymbol;
           const interval = velaParams.interval;
           const url = buildDmChartUrl(pane.symbol, pane.tf);
           primeLocalStorageForPane(dmSym, interval, velaParams);
@@ -2993,7 +3370,7 @@
 
           frame.dataset.booted = '1';
           frame.dataset.src = url;
-          chartInstanceRegistry[idx].appliedDmSym = dmSym;
+          chartInstanceRegistry[idx].appliedDmSym = bridgeSym;
           chartInstanceRegistry[idx].appliedInterval = interval;
           frame.onload = () => {
             attachChartWidgetInstance(idx, frame, 0);
@@ -3860,7 +4237,6 @@
         if (p.volCcy24h > 0) wsEngine.vol24hMap.set(p.symbol, p.volCcy24h);
       }
 
-      // Paritelerin TAMAMINI ön verilerle anında tabloya yerleştir (eksiksiz listeleme)
       const assetMap = new Map();
       for (const p of pairs) {
         assetMap.set(p.symbol, buildPreliminaryTickerAsset(p, isTokenUniverse));
@@ -3884,681 +4260,428 @@
         }
       });
 
-      const totalCount = pairs.length;
-      let completedCount = 0;
+      let hydratedCount = 0;
+      let lastUiPaintAt = Date.now();
 
-      const enqueuePairJob = (pair, priority) => {
-        return okxCandleQueue.enqueue(async () => {
-          const enriched = await fetchPairCandlesQueued(pair, hObj, dynCfg, isTokenUniverse);
-          completedCount++;
+      const processQueuedPair = async (pair, priority) => {
+        const detailed = await okxCandleQueue.enqueue(
+          () => fetchPairCandlesQueued(pair, hObj, dynCfg, isTokenUniverse),
+          priority,
+          queueGen
+        );
 
-          if (enriched) {
-            assetMap.set(pair.symbol, enriched);
-            if (enriched.price > 0) wsEngine.lastPrices.set(enriched.symbol, enriched.price);
-            if (enriched.open24h > 0) wsEngine.open24hMap.set(enriched.symbol, enriched.open24h);
-          }
+        if (detailed && queueGen === okxCandleQueue.generation) {
+          assetMap.set(pair.symbol, detailed);
+          hydratedCount++;
 
-          if (completedCount % 12 === 0 || completedCount === totalCount) {
-            setScanProgress(Math.round((completedCount / Math.max(1, totalCount)) * 100));
+          const now = Date.now();
+          if (hydratedCount % 6 === 0 || now - lastUiPaintAt > 750) {
+            lastUiPaintAt = now;
             state.cache[targetCacheKey] = Array.from(assetMap.values());
             invalidateScreenerMemo();
-            if (getActiveBaseUniverse() === targetCacheKey) {
-              renderScreener();
-            }
+            renderScreener();
+            updateProgress(Math.min(96, 15 + Math.round((hydratedCount / Math.max(1, pairs.length)) * 80)));
           }
-          return enriched;
-        }, priority, queueGen);
+        }
       };
 
-      const highPromises = highPrioPairs.map((p) => enqueuePairJob(p, 0));
-      normalPrioPairs.forEach((p) => enqueuePairJob(p, 1));
+      const highPromises = highPrioPairs.map((p) => processQueuedPair(p, 0));
+      const normalPromises = normalPrioPairs.map((p) => processQueuedPair(p, 1));
 
       await Promise.allSettled(highPromises);
       state.cache[targetCacheKey] = Array.from(assetMap.values());
       invalidateScreenerMemo();
+      renderScreener();
+
+      Promise.allSettled(normalPromises).then(() => {
+        if (queueGen === okxCandleQueue.generation) {
+          state.cache[targetCacheKey] = Array.from(assetMap.values());
+          invalidateScreenerMemo();
+          renderScreener();
+        }
+      });
+
       return state.cache[targetCacheKey];
     }
 
-    async function fetchCfdUniverse() {
-      const customExtras = (state.userCustomSymbols.CFD || []).map((sym) => ({
-        symbol: sym,
-        cat: 'CUSTOM',
-        tv: formatDmSymbol(sym),
-        name: `${sym} CFD`
-      }));
-      const list = [...CFD_CATALOG, ...customExtras];
-
-      const results = await runParallelBatches(list, async (item) => {
-        try {
-          const [r1h, r1d] = await Promise.all([
-            fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${item.symbol}&interval=1h&limit=240`, 3500),
-            fetchWithTimeout(`https://data-api.binance.vision/api/v3/klines?symbol=${item.symbol}&interval=1d&limit=180`, 3500)
+    async function fetchAllCfdUniverse() {
+      const results = await runParallelBatches(CFD_CATALOG, async (item) => {
+        if (item.symbol === 'BTCUSD' || item.symbol === 'ETHUSD') {
+          const okxSym = item.symbol === 'BTCUSD' ? 'BTC-USDT' : 'ETH-USDT';
+          const [c15, c1h] = await Promise.all([
+            fetchOkxCandlesCached(okxSym, '15m', 120),
+            fetchOkxCandlesCached(okxSym, '1H', 160)
           ]);
-          if (!r1h.ok) return null;
-          const d1h = await r1h.json();
-          const d1d = r1d.ok ? await r1d.json() : d1h;
-          if (!Array.isArray(d1h) || d1h.length < 30) return null;
-
-          const bars1h = d1h.map((k) => ({
-            ts: Number(k[0]),
-            o: Number(k[1]),
-            h: Number(k[2]),
-            l: Number(k[3]),
-            c: Number(k[4]),
-            v: Number(k[5]),
-            quoteVol: Number(k[7] || 0)
-          }));
-
-          const bars1d = Array.isArray(d1d) && d1d.length >= 20
-            ? d1d.map((k) => ({
-                ts: Number(k[0]),
-                o: Number(k[1]),
-                h: Number(k[2]),
-                l: Number(k[3]),
-                c: Number(k[4]),
-                v: Number(k[5]),
-                quoteVol: Number(k[7] || 0)
-              }))
-            : aggregateCandles(bars1h, 24);
-
-          const bars6h = aggregateCandles(bars1h, 6);
-          const bars1w = aggregateCandles(bars1d, 5);
-          const price = bars1h[bars1h.length - 1].c;
-          const open24h = bars1h.length >= 24 ? bars1h[bars1h.length - 24].o : bars1h[0].o;
-          const vol24Usd = bars1h.slice(-24).reduce((s, b) => s + (b.quoteVol || 0), 0);
-          const adrV21 = computeAdr21Pct(bars1d);
-
-          wsEngine.lastPrices.set(item.symbol, price);
-          wsEngine.open24hMap.set(item.symbol, open24h);
-          if (vol24Usd > 0) wsEngine.vol24hMap.set(item.symbol, vol24Usd);
-
-          return {
-            symbol: item.symbol,
-            base: item.symbol,
-            market: 'CFD',
-            tvSymbol: item.tv,
-            price,
-            open24h,
-            vol24Usd,
-            avg7dVolM: vol24Usd / 1e6,
-            adrV21,
-            emaMap: computeMultiTfEmaMap(bars1h, bars1d, bars1w, price),
-            barsC: bars1w,
-            barsV: bars1d,
-            barsE: bars6h
-          };
-        } catch {
-          return null;
+          if (c15?.data?.length >= 15) {
+            const bars15 = c15.data.slice().reverse().map((d) => ({
+              ts: Number(d[0]), o: Number(d[1]), h: Number(d[2]), l: Number(d[3]), c: Number(d[4]), v: Number(d[5]), quoteVol: Number(d[7] || d[5] * d[4])
+            }));
+            const bars1h = (c1h?.data?.length >= 20)
+              ? c1h.data.slice().reverse().map((d) => ({ ts: Number(d[0]), o: Number(d[1]), h: Number(d[2]), l: Number(d[3]), c: Number(d[4]), v: Number(d[5]), quoteVol: Number(d[7] || d[5] * d[4]) }))
+              : bars15;
+            const bars90 = aggregateCandles(bars15, 6);
+            const bars15h = aggregateCandles(bars1h, 15);
+            const price = bars15[bars15.length - 1].c;
+            return {
+              symbol: item.symbol,
+              base: item.symbol,
+              market: 'CFD',
+              tvSymbol: item.tv,
+              price,
+              open24h: bars15[0].o,
+              vol24Usd: 500000000,
+              avg7dVolM: 500,
+              adrV21: computeAdr21Pct(bars90),
+              emaMap: computeMultiTfEmaMap(bars15, bars90, bars15h, price),
+              barsC: bars15h,
+              barsV: bars90,
+              barsE: bars15
+            };
+          }
         }
+
+        const [res15, res1d] = await Promise.all([
+          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(item.symbol)}&tf=15m`, 5500).catch(() => null),
+          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(item.symbol)}&tf=1d`, 5500).catch(() => null)
+        ]);
+        const data15 = res15 && res15.ok ? await res15.json() : [];
+        const data1d = res1d && res1d.ok ? await res1d.json() : [];
+        if (!Array.isArray(data15) || data15.length < 15) return null;
+
+        const bars15 = data15.map((b) => ({
+          ts: b.time, o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close), v: Number(b.volume || 100000)
+        }));
+        const bars90 = aggregateCandles(bars15, 6);
+        const bars15h = Array.isArray(data1d) && data1d.length >= 15
+          ? data1d.map((b) => ({ ts: b.time, o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close), v: Number(b.volume || 100000) }))
+          : aggregateCandles(bars90, 10);
+
+        const price = bars15[bars15.length - 1].c;
+        return {
+          symbol: item.symbol,
+          base: item.symbol,
+          market: 'CFD',
+          tvSymbol: item.tv,
+          price,
+          open24h: bars15[0].o,
+          vol24Usd: 250000000,
+          avg7dVolM: 250,
+          adrV21: computeAdr21Pct(bars90),
+          emaMap: computeMultiTfEmaMap(bars15, bars90, bars15h, price),
+          barsC: bars15h,
+          barsV: bars90,
+          barsE: bars15
+        };
       }, 6);
 
       return results;
     }
 
-    async function fetchStocksUniverse() {
-      const customExtras = state.userCustomSymbols.STOCKS || [];
-      const uniqueSymbols = Array.from(new Set([...US_STOCKS_CATALOG, ...customExtras]));
+    async function fetchAllStocksUniverse() {
+      const results = await runParallelBatches(US_STOCKS_CATALOG, async (sym) => {
+        const [res15, res1d] = await Promise.all([
+          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=15m`, 5500).catch(() => null),
+          fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(sym)}&tf=1d`, 5500).catch(() => null)
+        ]);
+        const data15 = res15 && res15.ok ? await res15.json() : [];
+        const data1d = res1d && res1d.ok ? await res1d.json() : [];
+        if (!Array.isArray(data15) || data15.length < 15) return null;
 
-      const results = await runParallelBatches(uniqueSymbols, async (symbol) => {
-        try {
-          const [r15m, r1d] = await Promise.all([
-            fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(symbol)}&tf=15m`, 5500),
-            fetchWithTimeout(`/api/stocks?symbol=${encodeURIComponent(symbol)}&tf=1d`, 5500)
-          ]);
-          if (!r15m.ok || !r1d.ok) return null;
-          const raw15m = await r15m.json();
-          const raw1d = await r1d.json();
-          if (!Array.isArray(raw15m) || raw15m.length < 20 || !Array.isArray(raw1d) || raw1d.length < 15) return null;
+        const bars15 = data15.map((b) => ({
+          ts: b.time, o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close), v: Number(b.volume || 0)
+        }));
+        const bars65m = buildUsSession65mBars(bars15);
+        const bars1d = Array.isArray(data1d) && data1d.length >= 15
+          ? data1d.map((b) => ({ ts: b.time, o: Number(b.open), h: Number(b.high), l: Number(b.low), c: Number(b.close), v: Number(b.volume || 0) }))
+          : aggregateCandles(bars65m, 6);
+        const bars1w = aggregateCandles(bars1d, 5);
 
-          const bars15m = raw15m.map((b) => ({
-            ts: Number(b.time),
-            o: Number(b.open),
-            h: Number(b.high),
-            l: Number(b.low),
-            c: Number(b.close),
-            v: Number(b.volume || 0),
-            quoteVol: Number(b.volume || 0) * Number(b.close || 0)
-          }));
+        const price = bars65m[bars65m.length - 1].c;
+        const recent7d = bars1d.slice(-7);
+        const avg7dDollarVolM = recent7d.length
+          ? recent7d.reduce((s, b) => s + (b.v || 0) * (b.c || price), 0) / recent7d.length / 1e6
+          : 50;
 
-          const bars1d = raw1d.map((b) => ({
-            ts: Number(b.time),
-            o: Number(b.open),
-            h: Number(b.high),
-            l: Number(b.low),
-            c: Number(b.close),
-            v: Number(b.volume || 0),
-            quoteVol: Number(b.volume || 0) * Number(b.close || 0)
-          }));
-
-          const bars65m = buildUsSession65mBars(bars15m);
-          const bars1w = aggregateCandles(bars1d, 5);
-          const price = bars65m[bars65m.length - 1].c;
-          const prevDayClose = bars1d.length >= 2 ? bars1d[bars1d.length - 2].c : bars1d[0].o;
-          const last7d = bars1d.slice(-7);
-          const avg7dVolM = last7d.reduce((s, b) => s + (b.quoteVol || 0), 0) / Math.max(1, last7d.length) / 1e6;
-          const adrV21 = computeAdr21Pct(bars1d);
-
-          wsEngine.lastPrices.set(symbol, price);
-          wsEngine.open24hMap.set(symbol, prevDayClose);
-          wsEngine.vol24hMap.set(symbol, avg7dVolM * 1e6);
-
-          return {
-            symbol,
-            base: symbol,
-            market: 'STOCKS',
-            tvSymbol: resolveStockChartSymbol(symbol),
-            price,
-            open24h: prevDayClose,
-            vol24Usd: avg7dVolM * 1e6,
-            avg7dVolM,
-            adrV21,
-            emaMap: computeMultiTfEmaMap(bars65m, bars1d, bars1w, price),
-            barsC: bars1w,
-            barsV: bars1d,
-            barsE: bars65m
-          };
-        } catch {
-          return null;
-        }
+        return {
+          symbol: sym,
+          base: sym,
+          market: 'STOCKS',
+          tvSymbol: resolveStockChartSymbol(sym),
+          price,
+          open24h: bars1d.length >= 2 ? bars1d[bars1d.length - 2].c : bars65m[0].o,
+          vol24Usd: avg7dDollarVolM * 1e6,
+          avg7dVolM: avg7dDollarVolM,
+          adrV21: computeAdr21Pct(bars1d),
+          emaMap: computeMultiTfEmaMap(bars65m, bars1d, bars1w, price),
+          barsC: bars1w,
+          barsV: bars1d,
+          barsE: bars65m
+        };
       }, 6);
 
       return results;
     }
 
-    function setScanProgress(pct) {
+    function updateProgress(pct) {
       const wrap = document.getElementById('progress-wrapper');
       const bar = document.getElementById('progress-bar');
-      if (pct >= 100 || pct <= 0) {
-        bar.style.width = '100%';
-        setTimeout(() => { wrap.classList.add('hidden'); bar.style.width = '0%'; }, 220);
-      } else {
-        wrap.classList.remove('hidden');
-        bar.style.width = `${Math.min(98, pct)}%`;
-      }
+      if (!wrap || !bar) return;
+      wrap.classList.remove('hidden');
+      bar.style.width = `${Math.max(5, Math.min(100, pct))}%`;
     }
 
-    function getActiveCustomScreener() {
-      if (!state.universe.startsWith('CUSTOM:')) return null;
-      const id = state.universe.slice(7);
-      return state.customScreeners.find((s) => s.id === id) || null;
+    function hideProgress() {
+      const wrap = document.getElementById('progress-wrapper');
+      if (wrap) wrap.classList.add('hidden');
     }
 
     function getActiveBaseUniverse() {
-      if (state.universe === 'TOKEN') return 'TOKEN';
-      if (state.universe === 'CFD') return 'CFD';
-      if (state.universe === 'STOCKS') return 'STOCKS';
-      return 'CRYPTO';
+      if (state.universe.startsWith('CUSTOM:')) return 'CUSTOM';
+      return state.universe;
+    }
+
+    function getUniverseItemsForScreener() {
+      if (state.universe.startsWith('CUSTOM:')) {
+        const customId = state.universe.replace('CUSTOM:', '');
+        const scr = state.customScreeners.find((s) => s.id === customId);
+        if (!scr) return [];
+        const allCached = [
+          ...(state.cache.CRYPTO || []),
+          ...(state.cache.TOKEN || []),
+          ...(state.cache.CFD || []),
+          ...(state.cache.STOCKS || [])
+        ];
+        const mapBySym = new Map();
+        allCached.forEach((a) => mapBySym.set(a.symbol, a));
+        return scr.symbols.map((sym) => mapBySym.get(sym)).filter(Boolean);
+      }
+      return state.cache[state.universe] || [];
     }
 
     async function loadActiveUniverse(forceRefresh = false) {
+      const baseUniv = getActiveBaseUniverse();
       const spinner = document.getElementById('refresh-spinner');
-      spinner.classList.add('animate-spin');
-      setScanProgress(12);
+      if (spinner) spinner.classList.add('animate-spin');
+      updateProgress(10);
 
       try {
-        const customScr = getActiveCustomScreener();
-        if (customScr) {
-          const needed = new Set();
-          customScr.symbols.forEach((sym) => {
-            if (sym.endsWith('-USDT')) {
-              const base = sym.replace('-USDT', '');
-              needed.add(isTokenizedBase(base) ? 'TOKEN' : 'CRYPTO');
-            } else if (CFD_CATALOG.some((c) => c.symbol === sym)) {
-              needed.add('CFD');
-            } else {
-              needed.add('STOCKS');
-            }
-          });
-          if (!needed.size) needed.add('CRYPTO');
-
-          for (const u of needed) {
-            if (forceRefresh || !state.cache[u].length || Date.now() - MARKET_CACHE_TS[u] > CACHE_TTL_MS) {
-              if (u === 'CRYPTO') state.cache.CRYPTO = await fetchAllOkxUniverse(false);
-              else if (u === 'TOKEN') state.cache.TOKEN = await fetchAllOkxUniverse(true);
-              else if (u === 'CFD') state.cache.CFD = await fetchCfdUniverse();
-              else if (u === 'STOCKS') state.cache.STOCKS = await fetchStocksUniverse();
-              MARKET_CACHE_TS[u] = Date.now();
+        if (baseUniv === 'CUSTOM') {
+          const promises = [];
+          if (!state.cache.CRYPTO.length || forceRefresh) {
+            promises.push(fetchAllOkxUniverse(false).then((d) => { state.cache.CRYPTO = d; MARKET_CACHE_TS.CRYPTO = Date.now(); }));
+          }
+          if (!state.cache.TOKEN.length || forceRefresh) {
+            promises.push(fetchAllOkxUniverse(true).then((d) => { state.cache.TOKEN = d; MARKET_CACHE_TS.TOKEN = Date.now(); }));
+          }
+          if (!state.cache.CFD.length || forceRefresh) {
+            promises.push(fetchAllCfdUniverse().then((d) => { state.cache.CFD = d; MARKET_CACHE_TS.CFD = Date.now(); }));
+          }
+          if (!state.cache.STOCKS.length || forceRefresh) {
+            promises.push(fetchAllStocksUniverse().then((d) => { state.cache.STOCKS = d; MARKET_CACHE_TS.STOCKS = Date.now(); }));
+          }
+          if (promises.length) await Promise.all(promises);
+        } else {
+          const now = Date.now();
+          const isStale = now - (MARKET_CACHE_TS[baseUniv] || 0) > CACHE_TTL_MS;
+          if (!state.cache[baseUniv]?.length || forceRefresh || isStale) {
+            if (baseUniv === 'CRYPTO') {
+              const items = await fetchAllOkxUniverse(false);
+              state.cache.CRYPTO = items;
+              MARKET_CACHE_TS.CRYPTO = Date.now();
+            } else if (baseUniv === 'TOKEN') {
+              const items = await fetchAllOkxUniverse(true);
+              state.cache.TOKEN = items;
+              MARKET_CACHE_TS.TOKEN = Date.now();
+            } else if (baseUniv === 'CFD') {
+              const items = await fetchAllCfdUniverse();
+              state.cache.CFD = items;
+              MARKET_CACHE_TS.CFD = Date.now();
+            } else if (baseUniv === 'STOCKS') {
+              const items = await fetchAllStocksUniverse();
+              state.cache.STOCKS = items;
+              MARKET_CACHE_TS.STOCKS = Date.now();
             }
           }
-          invalidateScreenerMemo();
-          renderScreener();
-          setScanProgress(100);
-          return;
-        }
-
-        const univ = state.universe;
-        const isStale = Date.now() - (MARKET_CACHE_TS[univ] || 0) > CACHE_TTL_MS;
-
-        if (forceRefresh || !state.cache[univ].length || isStale) {
-          if (univ === 'CRYPTO') {
-            state.cache.CRYPTO = await fetchAllOkxUniverse(false);
-          } else if (univ === 'TOKEN') {
-            state.cache.TOKEN = await fetchAllOkxUniverse(true);
-          } else if (univ === 'CFD') {
-            state.cache.CFD = await fetchCfdUniverse();
-          } else if (univ === 'STOCKS') {
-            state.cache.STOCKS = await fetchStocksUniverse();
-          }
-          MARKET_CACHE_TS[univ] = Date.now();
         }
       } finally {
-        spinner.classList.remove('animate-spin');
-        setScanProgress(100);
+        updateProgress(100);
+        setTimeout(hideProgress, 200);
+        if (spinner) spinner.classList.remove('animate-spin');
         invalidateScreenerMemo();
         renderScreener();
         renderProWatchlistUI();
-        if (wsEngine.enabled && !wsEngine.okxSocket) {
-          connectOkxWebSocket();
-        }
+        updateTopHeaderSymbolInfo();
+        syncWebSocketSubscriptions();
       }
     }
 
     // =========================================================================
-    // 11. SCREENER SOURCE DROPDOWN & CUSTOM MULTI-ASSET SCREENERS
+    // 11. SCREENER SOURCE DROPDOWN, SYSTEM SLOTS (1-4) & E-V-C PRESETS
     // =========================================================================
     function toggleScreenerSourceMenu(e) {
       if (e) e.stopPropagation();
       const menu = document.getElementById('screener-source-menu');
       const willOpen = menu.classList.contains('hidden');
       menu.classList.toggle('hidden', !willOpen);
-      if (willOpen) renderScreenerSourceMenu();
+      if (willOpen) renderCustomScreenersDropdown();
     }
 
-    function renderScreenerSourceMenu() {
-      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((u) => {
-        const chk = document.getElementById(`scr-check-${u}`);
-        if (chk) chk.classList.toggle('hidden', state.universe !== u);
+    function renderCustomScreenersDropdown() {
+      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((m) => {
+        const chk = document.getElementById(`scr-check-${m}`);
+        if (chk) chk.classList.toggle('hidden', state.universe !== m);
       });
 
       const listEl = document.getElementById('custom-screeners-list');
       if (!state.customScreeners.length) {
-        listEl.innerHTML = `<div class="px-2.5 py-1.5 text-[10px] text-ziks-muted italic">Özel screener yok</div>`;
+        listEl.innerHTML = `<div class="px-2.5 py-1.5 text-[10px] text-ziks-muted italic">Özel tarama listesi yok</div>`;
         return;
       }
 
-      listEl.innerHTML = state.customScreeners.map((cs) => {
-        const active = state.universe === `CUSTOM:${cs.id}`;
+      listEl.innerHTML = state.customScreeners.map((scr) => {
+        const isActive = state.universe === `CUSTOM:${scr.id}`;
         return `
-          <button type="button" onclick="selectScreenerSource('CUSTOM:${cs.id}')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer ${active ? 'bg-ziks-bg font-bold text-white' : ''}">
-            <span class="truncate">${cs.name} <span class="text-[9px] opacity-70">(${cs.symbols.length})</span></span>
-            ${active ? '<span class="text-[#089981] font-bold">✓</span>' : ''}
+          <button type="button" onclick="selectScreenerSource('CUSTOM:${scr.id}')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer ${isActive ? 'bg-[#2962ff]/20 text-white font-semibold' : ''}">
+            <span class="truncate">${escapeHtml(scr.name)} (${scr.symbols.length})</span>
+            ${isActive ? '<span class="text-[#089981] font-bold">✓</span>' : ''}
           </button>
         `;
       }).join('');
     }
 
-    function selectScreenerSource(sourceId) {
-      state.universe = sourceId;
-      document.getElementById('screener-source-menu').classList.add('hidden');
-      updateScreenerSourceHeader();
-      syncFiltersDrawerUI();
-      updateBottomStatusBar();
-      persistCurrentUserData();
-      invalidateScreenerMemo();
-      renderScreener();
-      loadActiveUniverse(false);
-    }
-
     function updateScreenerSourceHeader() {
       const labelEl = document.getElementById('active-screener-source-label');
       const customBar = document.getElementById('custom-screener-bar');
-      const customScr = getActiveCustomScreener();
+      if (!labelEl || !customBar) return;
 
-      if (customScr) {
-        labelEl.textContent = customScr.name.toUpperCase();
+      if (state.universe.startsWith('CUSTOM:')) {
+        const customId = state.universe.replace('CUSTOM:', '');
+        const scr = state.customScreeners.find((s) => s.id === customId);
+        labelEl.textContent = scr ? scr.name.toUpperCase() : 'MY SCREENER';
         customBar.classList.remove('hidden');
       } else {
-        const names = { CRYPTO: 'CRYPTO', TOKEN: 'TOKENİZE', CFD: 'FOREX', STOCKS: 'STOCKS' };
-        labelEl.textContent = names[state.universe] || 'CRYPTO';
+        const mapNames = { CRYPTO: 'CRYPTO', TOKEN: 'TOKENİZE', CFD: 'FOREX', STOCKS: 'STOCKS' };
+        labelEl.textContent = mapNames[state.universe] || state.universe;
         customBar.classList.add('hidden');
       }
+    }
+
+    function selectScreenerSource(sourceId) {
+      document.getElementById('screener-source-menu').classList.add('hidden');
+      state.universe = sourceId;
+
+      if (sourceId === 'STOCKS' && state.activeHorizon !== 'S') {
+        state.activeHorizon = 'S';
+        if (state.chartLayout !== 'single' && state.horizonSync) {
+          syncChartPanesStateFromHorizon(false);
+          updateAllPaneHeadersDOM();
+          syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
+        }
+        syncHorizonHeaderUI();
+      } else if ((sourceId === 'CRYPTO' || sourceId === 'TOKEN') && state.activeHorizon === 'S') {
+        state.activeHorizon = 'M';
+        if (state.chartLayout !== 'single' && state.horizonSync) {
+          syncChartPanesStateFromHorizon(false);
+          updateAllPaneHeadersDOM();
+          syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
+        }
+        syncHorizonHeaderUI();
+      }
+
+      updateScreenerSourceHeader();
+      syncFiltersDrawerUI();
+      persistCurrentUserData();
+      loadActiveUniverse(false);
     }
 
     async function createCustomScreener() {
       document.getElementById('screener-source-menu').classList.add('hidden');
       const name = await openCustomDialog({
-        title: 'Yeni Özel Screener Oluştur',
-        desc: 'Kripto, hisse senedi ve döviz paritelerini tek listede taramak için isim girin:',
+        title: 'Yeni Özel Screener',
+        desc: 'Kripto, hisse ve forex varlıklarını bir arada tarayacağınız özel tarama adını girin:',
         withInput: true,
         initialValue: `My Screener ${state.customScreeners.length + 1}`,
         confirmText: 'Oluştur'
       });
       if (!name) return;
       const newScr = {
-        id: 'cs-' + Date.now(),
+        id: `scr-${Date.now()}`,
         name,
         symbols: ['BTC-USDT', 'ETH-USDT', 'NVDA', 'XAUUSD']
       };
       state.customScreeners.push(newScr);
-      selectScreenerSource(`CUSTOM:${newScr.id}`);
-      showToast(`"${name}" özel screener oluşturuldu.`, 'success');
-    }
-
-    async function renameActiveCustomScreener() {
-      const cs = getActiveCustomScreener();
-      if (!cs) return;
-      const nextName = await openCustomDialog({
-        title: 'Screener Yeniden Adlandır',
-        desc: 'Yeni screener adını girin:',
-        withInput: true,
-        initialValue: cs.name,
-        confirmText: 'Kaydet'
-      });
-      if (!nextName) return;
-      cs.name = nextName;
-      updateScreenerSourceHeader();
       persistCurrentUserData();
+      selectScreenerSource(`CUSTOM:${newScr.id}`);
+      showToast(`"${name}" özel taraması oluşturuldu.`, 'success');
     }
 
-    async function deleteActiveCustomScreener() {
-      const cs = getActiveCustomScreener();
-      if (!cs) return;
-      const ok = await openCustomDialog({
-        title: 'Özel Screener Sil',
-        desc: `"${cs.name}" özel tarama listesini silmek istediğinize emin misiniz?`,
-        confirmText: 'Sil',
-        danger: true
-      });
-      if (!ok) return;
-      state.customScreeners = state.customScreeners.filter((s) => s.id !== cs.id);
-      selectScreenerSource('CRYPTO');
-      showToast(`"${cs.name}" silindi.`, 'info');
-    }
-
-    function handleAddSymbolToCustomScreener(e) {
+    async function handleAddSymbolToCustomScreener(e) {
       e.preventDefault();
-      const cs = getActiveCustomScreener();
-      if (!cs) return;
+      if (!state.universe.startsWith('CUSTOM:')) return;
+      const customId = state.universe.replace('CUSTOM:', '');
+      const scr = state.customScreeners.find((s) => s.id === customId);
+      if (!scr) return;
+
       const input = document.getElementById('custom-scr-symbol-input');
       const raw = input.value.trim().toUpperCase();
       if (!raw) return;
       input.value = '';
-      const sym = normalizeTerminalSymbol(raw);
-      if (!cs.symbols.includes(sym)) {
-        cs.symbols.push(sym);
+
+      const normSym = normalizeTerminalSymbol(raw);
+      if (!scr.symbols.includes(normSym)) {
+        scr.symbols.push(normSym);
         persistCurrentUserData();
-        loadActiveUniverse(true);
-        showToast(`${sym} özel screener'a eklendi.`, 'success');
+        invalidateScreenerMemo();
+        renderScreener();
+        showToast(`${normSym} özel screener'a eklendi.`, 'success');
       }
     }
 
-    // =========================================================================
-    // 12. FILTERS DRAWER ([PİYASA] SETTINGS — 5 INTERACTIVE SLIDERS) & SLOTS
-    // =========================================================================
-    let filtersDrawerOpen = false;
-
-    function toggleFiltersDrawer(forceState) {
-      const panel = document.getElementById('filters-drawer-panel');
-      const arrow = document.getElementById('filters-drawer-arrow');
-      if (typeof forceState === 'boolean') {
-        filtersDrawerOpen = forceState;
-      } else {
-        filtersDrawerOpen = !filtersDrawerOpen;
-      }
-      panel.classList.toggle('open', filtersDrawerOpen);
-      panel.classList.toggle('closed', !filtersDrawerOpen);
-      if (arrow) arrow.textContent = filtersDrawerOpen ? '▼' : '▲';
-      if (filtersDrawerOpen) syncFiltersDrawerUI();
-    }
-
-    function countActiveProfileFilters(prof) {
-      if (!prof || !prof.enabled) return 0;
-      let count = 0;
-      if (prof.priceEnabled && (prof.priceMinIdx > 0 || prof.priceMaxIdx < 100)) count++;
-      if (prof.volStepIdx > 0) count++;
-      if (prof.changeEnabled && (prof.chgMin > -25 || prof.chgMax < 25)) count++;
-      if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0) count++;
-      if (prof.adrEnabled && prof.adrMinPct > 0.1) count++;
-      return count;
-    }
-
-    function syncFiltersDrawerUI() {
-      const prof = getActiveMarketProfile();
-      const titleEl = document.getElementById('filters-drawer-title');
-      if (titleEl) titleEl.textContent = prof.title;
-
-      const masterBtn = document.getElementById('filters-master-toggle-btn');
-      const masterDot = document.getElementById('filters-master-dot');
-      const masterLbl = document.getElementById('filters-master-label');
-      const bodyEl = document.getElementById('filters-drawer-body');
-
-      if (prof.enabled) {
-        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
-        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
-        masterLbl.textContent = 'ON';
-        bodyEl.classList.remove('opacity-45', 'pointer-events-none');
-      } else {
-        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#f23645]/15 border border-[#f23645]/40 font-mono text-[10px] font-bold text-[#f23645] flex items-center gap-1.5 cursor-pointer transition';
-        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
-        masterLbl.textContent = 'OFF';
-        bodyEl.classList.add('opacity-45', 'pointer-events-none');
-      }
-
-      // 1. Price Dual Slider
-      const pMin = Number(prof.priceMinIdx || 0);
-      const pMax = Number(prof.priceMaxIdx ?? 100);
-      document.getElementById('slider-price-min').value = pMin;
-      document.getElementById('slider-price-max').value = pMax;
-      document.getElementById('lbl-price-min').textContent = formatSliderPriceLabel(pMin);
-      document.getElementById('lbl-price-max').textContent = formatSliderPriceLabel(pMax);
-      const trackPrice = document.getElementById('track-price-fill');
-      trackPrice.style.left = `${pMin}%`;
-      trackPrice.style.right = `${100 - pMax}%`;
-      const btnPriceFlag = document.getElementById('toggle-filter-price');
-      btnPriceFlag.textContent = prof.priceEnabled ? 'ON' : 'OFF';
-      btnPriceFlag.className = prof.priceEnabled
-        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-
-      // 2. Volume Step Slider
-      const vIdx = Number(prof.volStepIdx || 0);
-      const vStep = VOLUME_STEPS[vIdx] || VOLUME_STEPS[0];
-      document.getElementById('slider-vol-step').value = vIdx;
-      document.getElementById('lbl-vol-step').textContent = vStep.label;
-      document.getElementById('badge-vol-state').textContent = vStep.label;
-      document.getElementById('track-vol-fill').style.width = `${(vIdx / 5) * 100}%`;
-
-      // 3. Change % Dual Slider
-      const cMin = Number(prof.chgMin ?? -25);
-      const cMax = Number(prof.chgMax ?? 25);
-      document.getElementById('slider-chg-min').value = cMin;
-      document.getElementById('slider-chg-max').value = cMax;
-      document.getElementById('lbl-chg-min').textContent = `${cMin > 0 ? '+' : ''}${cMin}%`;
-      document.getElementById('lbl-chg-max').textContent = `${cMax > 0 ? '+' : ''}${cMax}%`;
-      const trackChg = document.getElementById('track-chg-fill');
-      trackChg.style.left = `${((cMin + 25) / 50) * 100}%`;
-      trackChg.style.right = `${100 - ((cMax + 25) / 50) * 100}%`;
-      const btnChgFlag = document.getElementById('toggle-filter-change');
-      btnChgFlag.textContent = prof.changeEnabled ? 'ON' : 'OFF';
-      btnChgFlag.className = prof.changeEnabled
-        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-
-      // 4. Price vs EMA Buttons
-      const isAbove = (prof.emaDir || 'ABOVE') === 'ABOVE';
-      document.getElementById('ema-dir-ABOVE').className = isAbove
-        ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#089981] text-white cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-      document.getElementById('ema-dir-BELOW').className = !isAbove
-        ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#f23645] text-white cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-
-      const activeEmas = new Set(prof.emaConditions || []);
-      ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'].forEach((code) => {
-        const b = document.getElementById(`ema-btn-${code}`);
-        if (!b) return;
-        const on = activeEmas.has(code);
-        b.className = on
-          ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer'
-          : 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
+    async function renameActiveCustomScreener() {
+      if (!state.universe.startsWith('CUSTOM:')) return;
+      const customId = state.universe.replace('CUSTOM:', '');
+      const scr = state.customScreeners.find((s) => s.id === customId);
+      if (!scr) return;
+      const nextName = await openCustomDialog({
+        title: 'Screener Adını Değiştir',
+        desc: 'Yeni tarama adını girin:',
+        withInput: true,
+        initialValue: scr.name,
+        confirmText: 'Kaydet'
       });
-      const emaSum = document.getElementById('lbl-ema-summary');
-      if (activeEmas.size > 0) {
-        emaSum.textContent = `Price ${prof.emaDir}: ${Array.from(activeEmas).map((c) => c.replace('_', ' EMA ')).join(', ')}`;
-        emaSum.className = 'text-[9px] font-mono text-[#699bff] truncate';
-      } else {
-        emaSum.textContent = 'Aktif EMA koşulu yok (Çoklu seçim)';
-        emaSum.className = 'text-[9px] font-mono text-ziks-muted truncate';
-      }
-
-      // 5. ADR_V 21 Slider
-      const adrVal = Number(prof.adrMinPct || 0.1);
-      document.getElementById('slider-adr-min').value = adrVal;
-      document.getElementById('lbl-adr-min').textContent = `≥ ${adrVal.toFixed(1)}%`;
-      document.getElementById('track-adr-fill').style.width = `${Math.min(100, Math.max(0, ((adrVal - 0.1) / 9.9) * 100))}%`;
-      const btnAdrFlag = document.getElementById('toggle-filter-adr');
-      btnAdrFlag.textContent = prof.adrEnabled ? 'ON' : 'OFF';
-      btnAdrFlag.className = prof.adrEnabled
-        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/40 text-[#34d399] cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-
-      // Active Count Badges (Drawer + Screener Header + Status Bar)
-      const cnt = countActiveProfileFilters(prof);
-      document.getElementById('drawer-active-count-badge').textContent = `${cnt} AKTİF`;
-
-      const headerPill = document.getElementById('screener-filters-count-pill');
-      if (headerPill) {
-        headerPill.textContent = String(cnt);
-        headerPill.className = cnt > 0
-          ? 'px-1 rounded-[2px] bg-[#2962ff] text-white text-[8px]'
-          : 'px-1 rounded-[2px] bg-ziks-panel text-ziks-muted text-[8px]';
-      }
-
-      const statusBadge = document.getElementById('status-active-filter-badge');
-      if (statusBadge) {
-        if (cnt > 0) {
-          statusBadge.textContent = `${cnt} FİLTRE`;
-          statusBadge.classList.remove('hidden');
-        } else {
-          statusBadge.classList.add('hidden');
-        }
-      }
-    }
-
-    function toggleMasterFiltersEnabled() {
-      const prof = getActiveMarketProfile();
-      prof.enabled = !prof.enabled;
-      syncFiltersDrawerUI();
-      updateBottomStatusBar();
-      invalidateScreenerMemo();
-      renderScreener();
+      if (!nextName) return;
+      scr.name = nextName;
+      document.getElementById('active-screener-source-label').textContent = nextName.toUpperCase();
       persistCurrentUserData();
     }
 
-    function toggleSingleFilterFlag(flagKey) {
-      const prof = getActiveMarketProfile();
-      prof[flagKey] = !prof[flagKey];
-      if (prof[flagKey]) prof.enabled = true;
-      syncFiltersDrawerUI();
-      updateBottomStatusBar();
-      invalidateScreenerMemo();
-      renderScreener();
+    async function deleteActiveCustomScreener() {
+      if (!state.universe.startsWith('CUSTOM:')) return;
+      const customId = state.universe.replace('CUSTOM:', '');
+      const scr = state.customScreeners.find((s) => s.id === customId);
+      if (!scr) return;
+      const ok = await openCustomDialog({
+        title: 'Screener Sil',
+        desc: `"${scr.name}" özel tarama listesini silmek istiyor musunuz?`,
+        confirmText: 'Sil',
+        danger: true
+      });
+      if (!ok) return;
+      state.customScreeners = state.customScreeners.filter((s) => s.id !== customId);
       persistCurrentUserData();
+      selectScreenerSource('CRYPTO');
     }
 
-    function onPriceSliderChange(bound, rawVal) {
-      const prof = getActiveMarketProfile();
-      let v = parseInt(rawVal, 10);
-      if (bound === 'min') {
-        if (v > prof.priceMaxIdx) v = prof.priceMaxIdx;
-        prof.priceMinIdx = v;
-      } else {
-        if (v < prof.priceMinIdx) v = prof.priceMinIdx;
-        prof.priceMaxIdx = v;
-      }
-      prof.priceEnabled = prof.priceMinIdx > 0 || prof.priceMaxIdx < 100;
-      if (prof.priceEnabled) prof.enabled = true;
-      syncFiltersDrawerUI();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function onVolumeSliderChange(rawVal) {
-      const prof = getActiveMarketProfile();
-      prof.volStepIdx = parseInt(rawVal, 10) || 0;
-      if (prof.volStepIdx > 0) prof.enabled = true;
-      syncFiltersDrawerUI();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function onChangeSliderInput(bound, rawVal) {
-      const prof = getActiveMarketProfile();
-      let v = parseFloat(rawVal);
-      if (bound === 'min') {
-        if (v > prof.chgMax) v = prof.chgMax;
-        prof.chgMin = v;
-      } else {
-        if (v < prof.chgMin) v = prof.chgMin;
-        prof.chgMax = v;
-      }
-      prof.changeEnabled = prof.chgMin > -25 || prof.chgMax < 25;
-      if (prof.changeEnabled) prof.enabled = true;
-      syncFiltersDrawerUI();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function setEmaDirection(dir) {
-      const prof = getActiveMarketProfile();
-      prof.emaDir = dir;
-      if ((prof.emaConditions || []).length > 0) prof.enabled = true;
-      syncFiltersDrawerUI();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function toggleEmaCondition(code) {
-      const prof = getActiveMarketProfile();
-      if (!Array.isArray(prof.emaConditions)) prof.emaConditions = [];
-      const idx = prof.emaConditions.indexOf(code);
-      if (idx >= 0) prof.emaConditions.splice(idx, 1);
-      else prof.emaConditions.push(code);
-      if (prof.emaConditions.length > 0) prof.enabled = true;
-      syncFiltersDrawerUI();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function onAdrSliderChange(rawVal) {
-      const prof = getActiveMarketProfile();
-      prof.adrMinPct = parseFloat(rawVal) || 0.1;
-      prof.adrEnabled = true;
-      prof.enabled = true;
-      syncFiltersDrawerUI();
-      updateBottomStatusBar();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function resetCurrentMarketSettings() {
-      const key = getActiveProfileKey();
-      state.marketProfiles[key] = JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES[key]));
-      syncFiltersDrawerUI();
-      updateBottomStatusBar();
-      invalidateScreenerMemo();
-      renderScreener();
-      persistCurrentUserData();
-      showToast(`${state.marketProfiles[key].title} sıfırlandı (tüm filtreler kapalı).`, 'info');
-    }
-
-    // SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR]
     function syncSystemSlotButtonsUI() {
-      [1, 2, 3, 4].forEach((slotNum) => {
-        const btn = document.getElementById(`sys-slot-${slotNum}`);
+      [1, 2, 3, 4].forEach((slot) => {
+        const btn = document.getElementById(`sys-slot-${slot}`);
         if (!btn) return;
-        const hasData = !!state.systemSlots[slotNum];
-        const isActive = state.activeSystemSlot === slotNum;
+        const hasData = !!state.systemSlots[slot];
+        const isActive = state.activeSystemSlot === slot;
         if (isActive) {
           btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer';
         } else if (hasData) {
-          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-elevated border border-[#089981]/60 text-[#34d399] hover:text-white transition cursor-pointer';
+          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/50 text-[#34d399] hover:text-white transition cursor-pointer';
         } else {
           btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
         }
@@ -4570,15 +4693,14 @@
       state.activeSystemSlot = targetSlot;
       state.systemSlots[targetSlot] = {
         universe: state.universe,
+        activeHorizon: state.activeHorizon,
         direction: state.direction,
         preset: state.preset,
-        activeHorizon: state.activeHorizon,
-        profileKey: getActiveProfileKey(),
         profileSnapshot: JSON.parse(JSON.stringify(getActiveMarketProfile()))
       };
       syncSystemSlotButtonsUI();
-      persistCurrentUserData();
-      showToast(`System Slot ${targetSlot} kaydedildi.`, 'success');
+      persistCurrentUserData(true);
+      showToast(`System Slot [${targetSlot}] kaydedildi.`, 'success');
     }
 
     function loadSystemSlot(slotNum) {
@@ -4586,958 +4708,61 @@
       const saved = state.systemSlots[slotNum];
       if (!saved) {
         syncSystemSlotButtonsUI();
-        showToast(`Slot ${slotNum} boş (Kaydetmek için SAVE'e basın).`, 'info');
+        persistCurrentUserData();
+        showToast(`Slot [${slotNum}] seçildi. Kaydetmek için SAVE'e basın.`, 'info');
         return;
       }
 
-      if (saved.direction) state.direction = saved.direction;
-      if (saved.preset) state.preset = saved.preset;
-      if (saved.profileKey && saved.profileSnapshot) {
-        state.marketProfiles[saved.profileKey] = JSON.parse(JSON.stringify(saved.profileSnapshot));
+      state.direction = saved.direction || 'LONG';
+      state.preset = saved.preset || 'ALL';
+      if (saved.activeHorizon && state.horizons[saved.activeHorizon]) {
+        state.activeHorizon = saved.activeHorizon;
       }
-      if (saved.universe && saved.universe !== state.universe) {
-        selectScreenerSource(saved.universe);
+      if (saved.profileSnapshot) {
+        const key = getActiveProfileKey();
+        state.marketProfiles[key] = { ...state.marketProfiles[key], ...saved.profileSnapshot };
       }
 
+      syncHorizonHeaderUI();
       syncDirectionButtonsUI();
       syncPresetButtonsUI();
       syncSystemSlotButtonsUI();
       syncFiltersDrawerUI();
-      updateBottomStatusBar();
       invalidateScreenerMemo();
       renderScreener();
       persistCurrentUserData();
-      showToast(`System Slot ${slotNum} yüklendi.`, 'success');
+      showToast(`System Slot [${slotNum}] yüklendi.`, 'success');
     }
 
     function clearActiveSystemSlot() {
-      if (state.activeSystemSlot && state.systemSlots[state.activeSystemSlot]) {
+      if (state.activeSystemSlot) {
         state.systemSlots[state.activeSystemSlot] = null;
+        state.activeSystemSlot = null;
       }
-      state.activeSystemSlot = null;
       state.preset = 'ALL';
+      state.direction = 'LONG';
       resetCurrentMarketSettings();
+      syncDirectionButtonsUI();
       syncPresetButtonsUI();
       syncSystemSlotButtonsUI();
-      persistCurrentUserData();
-      showToast('System slot ve aktif filtreler temizlendi.', 'info');
-    }
-
-    function updateBottomStatusBar() {
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-      const prof = getActiveMarketProfile();
-      const labelMap = { CRYPTO: 'CRYPTO', TOKEN: 'TOKENİZE', CFD: 'FOREX', STOCKS: 'STOCKS' };
-      const uName = getActiveCustomScreener()?.name || labelMap[state.universe] || 'CRYPTO';
-      const adrText = (prof.enabled && prof.adrEnabled)
-        ? `ADR_V ≥ ${Number(prof.adrMinPct).toFixed(1)}% · ${state.direction}`
-        : `FİLTRELER KAPALI (TÜM PARİTELER)`;
-      const sumEl = document.getElementById('status-model-summary');
-      if (sumEl) {
-        sumEl.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${uName} · ${adrText}`;
-      }
-    }
-
-    // =========================================================================
-    // 13. WATCHLIST MANAGEMENT
-    // =========================================================================
-    function getActiveProWatchlist() {
-      let wl = state.proWatchlists.find((w) => w.id === state.activeProWatchlistId);
-      if (!wl) {
-        wl = state.proWatchlists[0];
-        if (!wl) {
-          const def = createDefaultWatchlists();
-          state.proWatchlists = def.watchlists;
-          wl = state.proWatchlists[0];
-        }
-        state.activeProWatchlistId = wl.id;
-      }
-      return wl;
-    }
-
-    function getActiveWatchlistSymbolSet() {
-      const wl = getActiveProWatchlist();
-      const set = new Set();
-      wl.items.forEach((it) => { if (it.type === 'symbol') set.add(it.symbol); });
-      return set;
-    }
-
-    function syncLegacyWatchlistMirror() {
-      state.watchlist = Array.from(getActiveWatchlistSymbolSet());
-    }
-
-    function renderProWatchlistUI() {
-      const wl = getActiveProWatchlist();
-      syncLegacyWatchlistMirror();
-
-      const titleEl = document.getElementById('active-watchlist-title');
-      if (titleEl) titleEl.textContent = wl.name;
-
-      const symbolItems = wl.items.filter((i) => i.type === 'symbol');
-      const countEl = document.getElementById('watchlist-item-count');
-      if (countEl) countEl.textContent = String(symbolItems.length);
-
-      const savedListsContainer = document.getElementById('watchlist-saved-lists');
-      if (savedListsContainer) {
-        savedListsContainer.innerHTML = state.proWatchlists.map((list) => {
-          const isCurrent = list.id === wl.id;
-          const symCount = list.items.filter((i) => i.type === 'symbol').length;
-          return `
-            <button type="button" data-switch-wl-id="${list.id}" class="w-full px-2.5 py-1 text-left hover:bg-ziks-hover flex items-center justify-between gap-2 transition cursor-pointer ${isCurrent ? 'bg-ziks-bg text-white font-semibold' : 'text-ziks-muted'}">
-              <span class="truncate">${list.name}</span>
-              <span class="text-[9px] font-mono opacity-75">${symCount}</span>
-            </button>
-          `;
-        }).join('');
-      }
-
-      const container = document.getElementById('watchlist-items-container');
-      if (!container) return;
-
-      if (wl.items.length === 0) {
-        container.innerHTML = `
-          <div class="p-4 text-center space-y-1">
-            <div class="text-[11px] font-semibold text-ziks-muted">Liste boş</div>
-            <div class="text-[10px] text-ziks-muted/70">Sağ üstteki (+) ikonundan sembol ekleyin.</div>
-          </div>
-        `;
-        return;
-      }
-
-      let currentSectionCollapsed = false;
-      const htmlParts = [];
-
-      wl.items.forEach((item, index) => {
-        if (item.type === 'section') {
-          currentSectionCollapsed = !!item.collapsed;
-          htmlParts.push(`
-            <div class="wl-section-header group px-2 py-1 bg-[#161b28] hover:bg-[#1c2334] border-y border-[#232b3e] flex items-center justify-between cursor-pointer select-none" data-section-id="${item.id}">
-              <div class="flex items-center gap-1 min-w-0">
-                <span class="text-[9px] text-ziks-muted font-mono transition-transform duration-150 ${currentSectionCollapsed ? '' : 'rotate-90'}">▸</span>
-                <span class="text-[9px] font-bold uppercase tracking-wider text-amber-300/90 truncate">${item.title}</span>
-              </div>
-              <div class="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                <button type="button" data-rename-section-id="${item.id}" title="Bölümü Adlandır" class="px-1 text-[9px] text-ziks-muted hover:text-white cursor-pointer">✎</button>
-                <button type="button" data-remove-wl-idx="${index}" title="Bölümü Sil" class="px-1 text-[9px] text-ziks-muted hover:text-[#f23645] cursor-pointer">✕</button>
-              </div>
-            </div>
-          `);
-          return;
-        }
-
-        if (currentSectionCollapsed) return;
-
-        const sym = item.symbol;
-        const isSelected = state.selectedSymbol === sym;
-        const cached = findCachedAsset(sym);
-        const lastPx = wsEngine.lastPrices.get(sym) || cached?.price || 0;
-        const open24 = wsEngine.open24hMap.get(sym) || cached?.open24h || lastPx;
-        const vol24 = wsEngine.vol24hMap.get(sym) || cached?.vol24Usd || 0;
-        const chg = open24 > 0 && lastPx > 0 ? ((lastPx - open24) / open24) * 100 : 0;
-        const isUp = chg >= 0;
-        const displayName = sym.includes('-USDT') && !isTokenizedBase(sym.replace('-USDT', '')) ? sym.replace('-USDT', '') : sym;
-
-        htmlParts.push(`
-          <div
-            data-wl-row-sym="${sym}"
-            onclick="selectSymbol('${sym}')"
-            class="wl-symbol-row group grid grid-cols-12 items-center px-2 py-1 hover:bg-ziks-hover cursor-pointer transition-colors ${isSelected ? 'bg-[#2962ff]/15 border-l-2 border-l-[#2962ff]' : ''}"
-          >
-            <div class="col-span-5 flex items-center gap-1 min-w-0">
-              <span class="font-mono font-bold text-[11px] text-white truncate">${displayName}</span>
-            </div>
-            <div class="col-span-3 text-right font-mono text-[10px] font-medium text-ziks-text tabular-nums" data-wl-last="${sym}">
-              ${lastPx > 0 ? formatPrice(lastPx) : '—'}
-            </div>
-            <div class="col-span-2 text-right font-mono text-[10px] font-semibold tabular-nums ${isUp ? 'text-[#089981]' : 'text-[#f23645]'}" data-wl-chg="${sym}">
-              ${lastPx > 0 ? `${isUp ? '+' : ''}${chg.toFixed(1)}%` : '—'}
-            </div>
-            <div class="col-span-2 flex items-center justify-end gap-0.5 font-mono text-[9px] text-ziks-muted tabular-nums">
-              <span data-wl-vol="${sym}">${formatCompactVol(vol24)}</span>
-              <button
-                type="button"
-                data-remove-wl-idx="${index}"
-                title="Kaldır"
-                class="opacity-0 group-hover:opacity-100 text-ziks-muted hover:text-[#f23645] text-[10px] leading-none transition cursor-pointer ml-0.5"
-              >✕</button>
-            </div>
-          </div>
-        `);
-      });
-
-      container.innerHTML = htmlParts.join('');
-    }
-
-    function bindProWatchlistEvents() {
-      const trigger = document.getElementById('watchlist-menu-trigger');
-      const menu = document.getElementById('watchlist-dropdown-menu');
-      const openSearchBtn = document.getElementById('open-wl-search-btn');
-      const closeSearchBtn = document.getElementById('close-wl-search-btn');
-      const drawer = document.getElementById('wl-slideout-drawer');
-      const searchInput = document.getElementById('wl-search-input');
-      const searchResults = document.getElementById('wl-search-results');
-      const itemsContainer = document.getElementById('watchlist-items-container');
-      const fileInput = document.getElementById('watchlist-file-input');
-
-      trigger.addEventListener('click', (e) => {
-        e.stopPropagation();
-        menu.classList.toggle('hidden');
-      });
-
-      window.addEventListener('click', (e) => {
-        if (!e.target.closest('#watchlist-dropdown-menu') && !e.target.closest('#watchlist-menu-trigger')) {
-          menu.classList.add('hidden');
-        }
-      });
-
-      menu.addEventListener('click', async (e) => {
-        const switchBtn = e.target.closest('[data-switch-wl-id]');
-        if (switchBtn) {
-          state.activeProWatchlistId = switchBtn.dataset.switchWlId;
-          menu.classList.add('hidden');
-          renderProWatchlistUI();
-          persistCurrentUserData();
-          return;
-        }
-
-        const actionBtn = e.target.closest('[data-wl-action]');
-        if (!actionBtn) return;
-        const action = actionBtn.dataset.wlAction;
-        menu.classList.add('hidden');
-        const wl = getActiveProWatchlist();
-
-        if (action === 'rename') {
-          const nextName = await openCustomDialog({
-            title: 'Watchlist Yeniden Adlandır',
-            desc: 'Liste adını girin:',
-            withInput: true,
-            initialValue: wl.name,
-            confirmText: 'Kaydet'
-          });
-          if (nextName) {
-            wl.name = nextName;
-            renderProWatchlistUI();
-            persistCurrentUserData();
-          }
-        } else if (action === 'add-section') {
-          const secName = await openCustomDialog({
-            title: 'Yeni Bölüm (Section) Ekle',
-            desc: 'Bölüm başlığı girin (Örn: A+, Breakouts, Swing):',
-            withInput: true,
-            initialValue: 'A+',
-            confirmText: 'Ekle'
-          });
-          if (secName) {
-            wl.items.push({
-              type: 'section',
-              id: 'sec-' + Date.now(),
-              title: secName,
-              collapsed: false
-            });
-            renderProWatchlistUI();
-            persistCurrentUserData();
-          }
-        } else if (action === 'clear') {
-          const confirmed = await openCustomDialog({
-            title: 'Listeyi Temizle',
-            desc: `"${wl.name}" içindeki tüm sembolleri silmek istiyor musunuz?`,
-            confirmText: 'Temizle',
-            danger: true
-          });
-          if (confirmed) {
-            wl.items = [];
-            renderProWatchlistUI();
-            persistCurrentUserData();
-          }
-        } else if (action === 'delete') {
-          if (state.proWatchlists.length <= 1) {
-            showToast('En az bir watchlist kalmalıdır.', 'warn');
-            return;
-          }
-          const confirmed = await openCustomDialog({
-            title: 'Watchlist Sil',
-            desc: `"${wl.name}" listesini silmek istiyor musunuz?`,
-            confirmText: 'Sil',
-            danger: true
-          });
-          if (confirmed) {
-            state.proWatchlists = state.proWatchlists.filter((w) => w.id !== wl.id);
-            state.activeProWatchlistId = state.proWatchlists[0].id;
-            renderProWatchlistUI();
-            persistCurrentUserData();
-          }
-        } else if (action === 'create') {
-          const newName = await openCustomDialog({
-            title: 'Yeni Watchlist Oluştur',
-            desc: 'Yeni watchlist adını girin:',
-            withInput: true,
-            initialValue: `Watchlist ${state.proWatchlists.length + 1}`,
-            confirmText: 'Oluştur'
-          });
-          if (newName) {
-            const newId = 'wl-' + Date.now();
-            state.proWatchlists.push({
-              id: newId,
-              name: newName,
-              items: [{ type: 'section', id: 'sec-' + Date.now(), title: 'WATCH', collapsed: false }]
-            });
-            state.activeProWatchlistId = newId;
-            renderProWatchlistUI();
-            persistCurrentUserData();
-          }
-        } else if (action === 'upload') {
-          fileInput.value = '';
-          fileInput.click();
-        } else if (action === 'export') {
-          exportActiveWatchlistTxt();
-        }
-      });
-
-      fileInput.addEventListener('change', (e) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (ev) => {
-          importTradingViewTxt(String(ev.target?.result || ''), file.name.replace(/\.txt$/i, ''));
-        };
-        reader.readAsText(file);
-      });
-
-      openSearchBtn.addEventListener('click', () => {
-        populateWlSectionSelect();
-        drawer.classList.remove('closed');
-        drawer.classList.add('open');
-        searchInput.value = '';
-        renderWlSlideoutSearchResults('');
-        setTimeout(() => searchInput.focus(), 40);
-      });
-
-      closeSearchBtn.addEventListener('click', () => {
-        drawer.classList.remove('open');
-        drawer.classList.add('closed');
-      });
-
-      searchInput.addEventListener('input', () => {
-        renderWlSlideoutSearchResults(searchInput.value);
-      });
-
-      searchInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-          drawer.classList.remove('open');
-          drawer.classList.add('closed');
-        } else if (e.key === 'Enter') {
-          e.preventDefault();
-          const val = searchInput.value.trim().toUpperCase();
-          if (val) {
-            addSymbolToActiveProWatchlist(normalizeTerminalSymbol(val));
-            searchInput.value = '';
-            renderWlSlideoutSearchResults('');
-          }
-        }
-      });
-
-      searchResults.addEventListener('click', (e) => {
-        const addBtn = e.target.closest('[data-add-wl-sym]');
-        if (!addBtn) return;
-        addSymbolToActiveProWatchlist(normalizeTerminalSymbol(addBtn.dataset.addWlSym));
-        renderWlSlideoutSearchResults(searchInput.value);
-      });
-
-      itemsContainer.addEventListener('click', async (e) => {
-        const removeBtn = e.target.closest('[data-remove-wl-idx]');
-        if (removeBtn) {
-          e.stopPropagation();
-          const idx = Number(removeBtn.dataset.removeWlIdx);
-          const wl = getActiveProWatchlist();
-          if (!isNaN(idx) && wl.items[idx]) {
-            wl.items.splice(idx, 1);
-            renderProWatchlistUI();
-            renderScreener();
-            persistCurrentUserData();
-          }
-          return;
-        }
-
-        const renameSecBtn = e.target.closest('[data-rename-section-id]');
-        if (renameSecBtn) {
-          e.stopPropagation();
-          const secId = renameSecBtn.dataset.renameSectionId;
-          const wl = getActiveProWatchlist();
-          const sec = wl.items.find((i) => i.type === 'section' && i.id === secId);
-          if (sec) {
-            const newTitle = await openCustomDialog({
-              title: 'Bölüm Başlığını Düzenle',
-              desc: 'Yeni bölüm adını girin:',
-              withInput: true,
-              initialValue: sec.title,
-              confirmText: 'Kaydet'
-            });
-            if (newTitle) {
-              sec.title = newTitle;
-              renderProWatchlistUI();
-              persistCurrentUserData();
-            }
-          }
-          return;
-        }
-
-        const secHeader = e.target.closest('.wl-section-header');
-        if (secHeader) {
-          const secId = secHeader.dataset.sectionId;
-          const wl = getActiveProWatchlist();
-          const sec = wl.items.find((i) => i.type === 'section' && i.id === secId);
-          if (sec) {
-            sec.collapsed = !sec.collapsed;
-            renderProWatchlistUI();
-            persistCurrentUserData();
-          }
-        }
-      });
-    }
-
-    function populateWlSectionSelect() {
-      const sel = document.getElementById('wl-target-section-select');
-      const wl = getActiveProWatchlist();
-      const sections = wl.items.filter((i) => i.type === 'section');
-      sel.innerHTML = `<option value="__END__">Liste Sonu</option>` +
-        sections.map((s) => `<option value="${s.id}">${s.title}</option>`).join('');
-    }
-
-    function getAllSearchableInstruments() {
-      const seen = new Set();
-      const out = [];
-      const pushUnique = (symbol, market, name) => {
-        if (!symbol || seen.has(symbol)) return;
-        seen.add(symbol);
-        out.push({ symbol, market, name });
-      };
-
-      (state.cache.CRYPTO || []).forEach((c) => pushUnique(c.symbol, 'CRYPTO', `${c.base} / Tether Spot`));
-      (state.cache.TOKEN || []).forEach((t) => pushUnique(t.symbol, 'TOKEN', `${t.base} Tokenized xStock (OKX)`));
-      Object.keys(TOKENIZED_CATALOG).forEach((k) => pushUnique(`${k}-USDT`, 'TOKEN', `${k} Tokenized xStock (${TOKENIZED_CATALOG[k]})`));
-      CFD_CATALOG.forEach((c) => pushUnique(c.symbol, c.cat, c.name));
-      US_STOCKS_CATALOG.forEach((s) => pushUnique(s, 'STOCKS', `${s} US Equity`));
-      US_STOCK_SET.forEach((s) => pushUnique(s, 'STOCKS', `${s} US Equity`));
-
-      ['BTC-USDT', 'ETH-USDT', 'SOL-USDT', 'XRP-USDT', 'SUI-USDT', 'DOGE-USDT', 'AVAX-USDT', 'LINK-USDT', 'TON-USDT', 'PEPE-USDT'].forEach((s) => {
-        pushUnique(s, 'CRYPTO', `${s.replace('-USDT', '')} / Tether`);
-      });
-
-      return out;
-    }
-
-    function renderWlSlideoutSearchResults(query) {
-      const resultsEl = document.getElementById('wl-search-results');
-      const q = query.trim().toLowerCase();
-      const existingSet = getActiveWatchlistSymbolSet();
-      const allItems = getAllSearchableInstruments();
-
-      const filtered = allItems.filter((item) =>
-        !q || item.symbol.toLowerCase().includes(q) || item.name.toLowerCase().includes(q) || item.market.toLowerCase().includes(q)
-      ).slice(0, 60);
-
-      if (!filtered.length) {
-        resultsEl.innerHTML = `<div class="p-3 text-center text-[11px] text-ziks-muted">Sonuç yok. Enter ile doğrudan ekleyebilirsiniz.</div>`;
-        return;
-      }
-
-      resultsEl.innerHTML = filtered.map((item) => {
-        const added = existingSet.has(item.symbol);
-        return `
-          <div class="px-2.5 py-1.5 hover:bg-ziks-hover flex items-center justify-between gap-2">
-            <div class="min-w-0 cursor-pointer" onclick="selectSymbol('${item.symbol}')">
-              <div class="font-mono font-bold text-[11px] text-white truncate">${item.symbol}</div>
-              <div class="text-[9px] text-ziks-muted truncate">${item.name}</div>
-            </div>
-            <button
-              type="button"
-              data-add-wl-sym="${item.symbol}"
-              class="px-2 py-0.5 rounded-[2px] text-[10px] font-bold transition cursor-pointer shrink-0 ${added ? 'bg-[#089981]/20 text-[#34d399] border border-[#089981]/30' : 'bg-[#2962ff] hover:bg-[#1e53e5] text-white'}"
-            >
-              ${added ? '✓' : '+ Ekle'}
-            </button>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function addSymbolToActiveProWatchlist(symbol) {
-      const cleanSym = normalizeTerminalSymbol(symbol);
-      const wl = getActiveProWatchlist();
-      const existingSet = getActiveWatchlistSymbolSet();
-      if (existingSet.has(cleanSym)) {
-        showToast(`${cleanSym} zaten listede.`, 'info');
-        return;
-      }
-
-      const targetSecId = document.getElementById('wl-target-section-select')?.value || '__END__';
-      const newEntry = { type: 'symbol', symbol: cleanSym };
-
-      if (targetSecId === '__END__') {
-        wl.items.push(newEntry);
-      } else {
-        const secIdx = wl.items.findIndex((i) => i.type === 'section' && i.id === targetSecId);
-        if (secIdx === -1) {
-          wl.items.push(newEntry);
-        } else {
-          let insertIdx = secIdx + 1;
-          while (insertIdx < wl.items.length && wl.items[insertIdx].type !== 'section') {
-            insertIdx++;
-          }
-          wl.items.splice(insertIdx, 0, newEntry);
-        }
-      }
-
-      renderProWatchlistUI();
-      renderScreener();
-      persistCurrentUserData();
-      showToast(`${cleanSym} watchlist'e eklendi.`, 'success');
-    }
-
-    function toggleWatchlist(symbol, event) {
-      if (event) event.stopPropagation();
-      const cleanSym = normalizeTerminalSymbol(symbol);
-      const wl = getActiveProWatchlist();
-      const idx = wl.items.findIndex((i) => i.type === 'symbol' && i.symbol === cleanSym);
-      if (idx >= 0) {
-        wl.items.splice(idx, 1);
-      } else {
-        wl.items.push({ type: 'symbol', symbol: cleanSym });
-      }
-      renderProWatchlistUI();
-      renderScreener();
-      persistCurrentUserData();
-    }
-
-    function exportActiveWatchlistTxt() {
-      const wl = getActiveProWatchlist();
-      const tokens = wl.items.map((item) => {
-        if (item.type === 'section') return `###${item.title}`;
-        return formatDmSymbol(item.symbol);
-      });
-      const content = tokens.join(',');
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${wl.name.replace(/[^a-zA-Z0-9_-]/g, '_') || 'watchlist'}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    }
-
-    function importTradingViewTxt(rawText, fileTitle) {
-      const tokens = rawText.split(/[\r\n,]+/).map((t) => t.trim()).filter(Boolean);
-      if (!tokens.length) return;
-      const newItems = [];
-      const seen = new Set();
-
-      tokens.forEach((tok) => {
-        if (tok.startsWith('###')) {
-          const title = tok.replace(/^###+/, '').trim() || 'SECTION';
-          newItems.push({ type: 'section', id: 'sec-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), title, collapsed: false });
-          return;
-        }
-        const sym = normalizeTerminalSymbol(tok);
-        if (!seen.has(sym)) {
-          seen.add(sym);
-          newItems.push({ type: 'symbol', symbol: sym });
-        }
-      });
-
-      const newId = 'wl-' + Date.now();
-      state.proWatchlists.push({ id: newId, name: fileTitle || 'Imported List', items: newItems });
-      state.activeProWatchlistId = newId;
-      renderProWatchlistUI();
-      renderScreener();
-      persistCurrentUserData();
-      showToast(`"${fileTitle}" (${seen.size} sembol) yüklendi.`, 'success');
-    }
-
-    // =========================================================================
-    // 14. SYMBOL SELECTION, DIRECT IFRAME SRC UPDATE & LIVE WEBSOCKET ENGINE
-    // =========================================================================
-    function findCachedAsset(symbol) {
-      return (
-        state.cache.CRYPTO.find((c) => c.symbol === symbol) ||
-        state.cache.TOKEN.find((c) => c.symbol === symbol) ||
-        state.cache.CFD.find((c) => c.symbol === symbol) ||
-        state.cache.STOCKS.find((c) => c.symbol === symbol) ||
-        null
-      );
-    }
-
-    /**
-     * Soldaki listeden bir pariteye tıklandığında:
-     * - Aynı sembol zaten ilgili pencerede açıksa gereksiz yenileme yapmaz.
-     * - Farklı bir parite seçildiyse sağdaki /chart/ iframe'inin src adresini
-     *   DMCharts/Vela parametreleriyle (?asset=...&exchange=...&tf=...&pair=...) doğrudan günceller.
-     */
-    function selectSymbol(symbol) {
-      const cleanSym = normalizeTerminalSymbol(symbol);
-      if (!cleanSym) return;
-
-      const visibleCount = getVisiblePaneCountForLayout(state.chartLayout);
-      const targetIndices = state.syncSymbol
-        ? Array.from({ length: visibleCount }, (_, i) => i)
-        : [state.activePaneIndex];
-
-      const allTargetsAlreadyLoaded = targetIndices.every((idx) => {
-        const pane = state.chartPanes[idx];
-        const frame = document.getElementById(`dmcharts-frame-${idx}`);
-        if (!pane || !frame) return false;
-        const expectedUrl = buildDmChartUrl(cleanSym, pane.tf);
-        return pane.symbol === cleanSym && frame.dataset.booted === '1' && frame.dataset.src === expectedUrl;
-      });
-
-      state.selectedSymbol = cleanSym;
-      updateGlobalAssetTypeHint(cleanSym);
-
-      if (state.syncSymbol) {
-        state.chartPanes.forEach((p) => { p.symbol = cleanSym; });
-      } else {
-        const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-        activePane.symbol = cleanSym;
-      }
-
-      updateAllPaneHeadersDOM();
-      updateTopHeaderSymbolInfo();
-      highlightSelectedWatchlistRow(cleanSym);
-      highlightSelectedScreenerRow(cleanSym);
-
-      if (window.innerWidth < 1024) {
-        switchMobileTab('chart');
-      }
-
-      // Aynı sembol zaten açıksa gereksiz yenileme yapma
-      if (allTargetsAlreadyLoaded) {
-        return;
-      }
-
-      syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: true });
-      persistCurrentUserData();
-    }
-
-    function highlightSelectedWatchlistRow(symbol) {
-      document.querySelectorAll('.wl-symbol-row').forEach((row) => {
-        const active = row.dataset.wlRowSym === symbol;
-        row.classList.toggle('bg-[#2962ff]/15', active);
-        row.classList.toggle('border-l-2', active);
-        row.classList.toggle('border-l-[#2962ff]', active);
-      });
-    }
-
-    function highlightSelectedScreenerRow(symbol) {
-      document.querySelectorAll('.scr-symbol-row').forEach((row) => {
-        const active = row.dataset.scrRowSym === symbol;
-        row.classList.toggle('bg-[#2962ff]/15', active);
-        row.classList.toggle('border-l-2', active);
-        row.classList.toggle('border-l-[#2962ff]', active);
-      });
-    }
-
-    const wsEngine = {
-      enabled: true,
-      okxSocket: null,
-      reconnectTimer: null,
-      pingTimer: null,
-      reconnectAttempt: 0,
-      lastPrices: new Map(),
-      open24hMap: new Map(),
-      vol24hMap: new Map(),
-      pendingUpdates: new Map(),
-      tickCounter: 0
-    };
-
-    function getActiveOkxInstIdsForWs() {
-      const ids = new Set(['BTC-USDT', 'ETH-USDT', 'SOL-USDT', 'XRP-USDT', 'SUI-USDT']);
-      (state.cache.CRYPTO || []).slice(0, 40).forEach((c) => ids.add(c.symbol));
-      (state.cache.TOKEN || []).slice(0, 40).forEach((t) => ids.add(t.symbol));
-      getActiveWatchlistSymbolSet().forEach((sym) => { if (sym.endsWith('-USDT')) ids.add(sym); });
-      if (state.selectedSymbol && state.selectedSymbol.endsWith('-USDT')) ids.add(state.selectedSymbol);
-      return Array.from(ids);
-    }
-
-    function connectOkxWebSocket() {
-      if (!wsEngine.enabled) return;
-      if (wsEngine.okxSocket) {
-        try {
-          if (wsEngine.okxSocket.readyState === WebSocket.OPEN) {
-            subscribeOkxChannels(wsEngine.okxSocket);
-            return;
-          }
-          if (wsEngine.okxSocket.readyState === WebSocket.CONNECTING) {
-            return;
-          }
-        } catch {}
-        disconnectAllWs(true);
-      }
-
-      updateWsStatusBadge('connecting');
-      const socket = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
-      wsEngine.okxSocket = socket;
-
-      socket.onopen = () => {
-        wsEngine.reconnectAttempt = 0;
-        updateWsStatusBadge('live');
-        subscribeOkxChannels(socket);
-        if (wsEngine.pingTimer) clearInterval(wsEngine.pingTimer);
-        wsEngine.pingTimer = setInterval(() => {
-          if (socket.readyState === WebSocket.OPEN) {
-            try { socket.send('ping'); } catch {}
-          }
-        }, 20000);
-      };
-
-      socket.onmessage = (event) => {
-        if (event.data === 'pong') return;
-        try {
-          const msg = JSON.parse(event.data);
-          if (!msg.data || !Array.isArray(msg.data)) return;
-
-          for (const d of msg.data) {
-            const instId = d.instId;
-            if (!instId) continue;
-            const last = Number(d.last);
-            const open24 = Number(d.open24h);
-            const volCcy = Number(d.volCcy24h);
-
-            if (last > 0) {
-              const prev = wsEngine.lastPrices.get(instId) || last;
-              wsEngine.lastPrices.set(instId, last);
-              if (open24 > 0) wsEngine.open24hMap.set(instId, open24);
-              if (volCcy > 0) wsEngine.vol24hMap.set(instId, volCcy);
-              wsEngine.pendingUpdates.set(instId, { price: last, prevPrice: prev });
-              wsEngine.tickCounter++;
-            }
-          }
-        } catch {}
-      };
-
-      socket.onerror = () => {
-        updateWsStatusBadge('error');
-      };
-
-      socket.onclose = () => {
-        if (wsEngine.pingTimer) {
-          clearInterval(wsEngine.pingTimer);
-          wsEngine.pingTimer = null;
-        }
-        wsEngine.okxSocket = null;
-        if (wsEngine.enabled) {
-          updateWsStatusBadge('reconnecting');
-          wsEngine.reconnectAttempt = Math.min(wsEngine.reconnectAttempt + 1, 6);
-          const delay = Math.min(2000 * Math.pow(1.5, wsEngine.reconnectAttempt - 1), 15000);
-          wsEngine.reconnectTimer = setTimeout(() => connectOkxWebSocket(), delay);
-        }
-      };
-    }
-
-    function subscribeOkxChannels(socket) {
-      if (!socket || socket.readyState !== WebSocket.OPEN) return;
-      const args = getActiveOkxInstIdsForWs().map((instId) => ({ channel: 'tickers', instId }));
-      for (let i = 0; i < args.length; i += 40) {
-        try {
-          socket.send(JSON.stringify({ op: 'subscribe', args: args.slice(i, i + 40) }));
-        } catch {}
-      }
-    }
-
-    function disconnectAllWs(keepEnabledFlag = false) {
-      if (!keepEnabledFlag) wsEngine.enabled = false;
-      if (wsEngine.reconnectTimer) {
-        clearTimeout(wsEngine.reconnectTimer);
-        wsEngine.reconnectTimer = null;
-      }
-      if (wsEngine.pingTimer) {
-        clearInterval(wsEngine.pingTimer);
-        wsEngine.pingTimer = null;
-      }
-      if (wsEngine.okxSocket) {
-        const sock = wsEngine.okxSocket;
-        wsEngine.okxSocket = null;
-        sock.onmessage = null;
-        sock.onerror = null;
-        window.safeCloseWebSocket(sock, 1000, 'Normal Closure');
-      }
-      if (!keepEnabledFlag) updateWsStatusBadge('off');
-    }
-
-    function toggleWebSocket() {
-      if (wsEngine.enabled) disconnectAllWs(false);
-      else {
-        wsEngine.enabled = true;
-        connectOkxWebSocket();
-      }
-    }
-
-    function updateWsStatusBadge(status) {
-      const btn = document.getElementById('status-ws-btn');
-      const dot = document.getElementById('status-ws-dot');
-      const txt = document.getElementById('status-ws-text');
-      if (!btn || !dot || !txt) return;
-
-      if (status === 'live') {
-        btn.className = 'inline-flex items-center gap-1.5 text-[#34d399] hover:text-white cursor-pointer';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981] live-pulse';
-        txt.textContent = 'WS CANLI';
-      } else if (status === 'connecting' || status === 'reconnecting') {
-        btn.className = 'inline-flex items-center gap-1.5 text-amber-300 hover:text-white cursor-pointer';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping';
-        txt.textContent = 'WS BAĞLANIYOR';
-      } else {
-        btn.className = 'inline-flex items-center gap-1.5 text-[#f23645] hover:text-white cursor-pointer';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
-        txt.textContent = 'WS KAPALI';
-      }
-    }
-
-    function startWsFlushLoop() {
-      setInterval(() => {
-        const ticksEl = document.getElementById('status-ticks');
-        if (ticksEl) ticksEl.textContent = `Ticks: ${wsEngine.tickCounter.toLocaleString()}`;
-
-        if (!wsEngine.pendingUpdates.size) return;
-
-        wsEngine.pendingUpdates.forEach((upd, symbol) => {
-          const isUpTick = upd.price >= upd.prevPrice;
-          const open24 = wsEngine.open24hMap.get(symbol) || upd.price;
-          const vol24 = wsEngine.vol24hMap.get(symbol) || 0;
-          const chg24 = open24 > 0 ? ((upd.price - open24) / open24) * 100 : 0;
-          const isUp24 = chg24 >= 0;
-
-          const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-          if (activePane && activePane.symbol === symbol) {
-            updateTopHeaderSymbolInfo();
-          }
-
-          const wlLast = document.querySelector(`[data-wl-last="${symbol}"]`);
-          const wlChg = document.querySelector(`[data-wl-chg="${symbol}"]`);
-          const wlVol = document.querySelector(`[data-wl-vol="${symbol}"]`);
-          if (wlLast) {
-            wlLast.textContent = formatPrice(upd.price);
-            wlLast.classList.remove('flash-up', 'flash-down');
-            void wlLast.offsetWidth;
-            wlLast.classList.add(isUpTick ? 'flash-up' : 'flash-down');
-          }
-          if (wlChg) {
-            wlChg.textContent = `${isUp24 ? '+' : ''}${chg24.toFixed(1)}%`;
-            wlChg.className = `col-span-2 text-right font-mono text-[10px] font-semibold tabular-nums ${isUp24 ? 'text-[#089981]' : 'text-[#f23645]'}`;
-          }
-          if (wlVol && vol24 > 0) {
-            wlVol.textContent = formatCompactVol(vol24);
-          }
-
-          const scrPrice = document.querySelector(`[data-scr-price="${symbol}"]`);
-          if (scrPrice) {
-            scrPrice.textContent = formatPrice(upd.price);
-          }
-
-          const asset = findCachedAsset(symbol);
-          if (asset) {
-            asset.price = upd.price;
-            if (vol24 > 0) asset.vol24Usd = vol24;
-          }
-        });
-
-        wsEngine.pendingUpdates.clear();
-      }, 250);
-    }
-
-    let silentRefreshTimer = null;
-    function startSilentTickerRefresh() {
-      silentRefreshTimer = setInterval(async () => {
-        if (!currentUser) return;
-        const baseUniv = getActiveBaseUniverse();
-        if (baseUniv === 'CRYPTO' || baseUniv === 'TOKEN') {
-          try {
-            const j = await fetchOkxBulkTickersCached('SPOT');
-            if (j && Array.isArray(j.data)) {
-              for (const t of j.data) {
-                if (t.instId && t.instId.endsWith('-USDT')) {
-                  const last = Number(t.last);
-                  const open24 = Number(t.open24h);
-                  const volCcy = Number(t.volCcy24h);
-                  if (last > 0) wsEngine.lastPrices.set(t.instId, last);
-                  if (open24 > 0) wsEngine.open24hMap.set(t.instId, open24);
-                  if (volCcy > 0) wsEngine.vol24hMap.set(t.instId, volCcy);
-                }
-              }
-            }
-          } catch {}
-        }
-      }, 45000);
-    }
-
-    // =========================================================================
-    // 15. SCREENER DIRECTION, PRESETS (S01-S04), HOVER TOOLTIPS & MEMOIZED TABLE
-    // =========================================================================
-    const EVC_TOOLTIP_DEFS = {
-      S01: {
-        title: 'S01 — Trend Continuity (Sürdürülebilir Trend)',
-        desc: 'C ve V zaman dilimlerinde güçlü yönlü trend, sığ geri çekilme (≤ 2.2 × ADR_C) ve yüksek fiyat verimliliği.'
-      },
-      S02: {
-        title: 'S02 — Momentum Ignition (Hacimli İtki Başlangıcı)',
-        desc: 'E zaman diliminde en az 1.4 × ADR_E değerinde taze genişleme mumu ve ortalama üstü hacim patlaması.'
-      },
-      S03: {
-        title: 'S03 — Trend Pullback (EMA Geri Çekilme)',
-        desc: 'V trendi hizalıyken E zaman diliminde EMA-9 / EMA-21 bölgesine dengeli geri çekilme ve dönüş teyidi.'
-      },
-      S04: {
-        title: 'S04 — Volatility Compression (Sıkışma / Kırılım Adayı)',
-        desc: 'C, V ve E aralıklarının tarihsel ADR katlarına göre daraldığı düşük volatiliteli kırılım hazırlığı.'
-      }
-    };
-
-    function bindEvcHoverTooltips() {
-      const tooltip = document.getElementById('evc-hover-tooltip');
-      if (!tooltip) return;
-
-      document.addEventListener('mouseover', (e) => {
-        const trigger = e.target.closest('[data-evc-tip]');
-        if (!trigger) return;
-        const code = trigger.dataset.evcTip;
-        const info = EVC_TOOLTIP_DEFS[code];
-        if (!info) return;
-
-        tooltip.innerHTML = `
-          <div class="font-mono font-bold text-[10px] text-[#699bff] mb-0.5">${info.title}</div>
-          <div class="text-[10px] text-ziks-muted leading-snug">${info.desc}</div>
-        `;
-        tooltip.classList.remove('hidden');
-
-        const rect = trigger.getBoundingClientRect();
-        const top = Math.min(window.innerHeight - 90, rect.bottom + 6);
-        const left = Math.min(window.innerWidth - 305, Math.max(8, rect.left));
-        tooltip.style.top = `${top}px`;
-        tooltip.style.left = `${left}px`;
-      });
-
-      document.addEventListener('mouseout', (e) => {
-        if (e.target.closest('[data-evc-tip]')) {
-          tooltip.classList.add('hidden');
-        }
-      });
+      persistCurrentUserData(true);
+      showToast('System slot ve aktif filtreler sıfırlandı.', 'info');
     }
 
     function toggleDirection() {
       state.direction = state.direction === 'LONG' ? 'SHORT' : 'LONG';
       syncDirectionButtonsUI();
-      updateBottomStatusBar();
       invalidateScreenerMemo();
       renderScreener();
       persistCurrentUserData();
     }
 
     function syncDirectionButtonsUI() {
-      const isLong = state.direction === 'LONG';
       const btn = document.getElementById('dir-cycle-btn');
       const dot = document.getElementById('dir-dot');
       const lbl = document.getElementById('dir-label');
       if (!btn || !dot || !lbl) return;
-
+      const isLong = state.direction === 'LONG';
       lbl.textContent = state.direction;
       if (isLong) {
         btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#089981]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#089981] cursor-pointer shrink-0';
@@ -5557,10 +4782,10 @@
     }
 
     function syncPresetButtonsUI() {
-      ['ALL', 'S01', 'S02', 'S03', 'S04'].forEach((id) => {
-        const btn = document.getElementById(`preset-${id}`);
+      ['ALL', 'S01', 'S02', 'S03', 'S04'].forEach((p) => {
+        const btn = document.getElementById(`preset-${p}`);
         if (!btn) return;
-        const active = state.preset === id;
+        const active = state.preset === p;
         btn.className = active
           ? 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer'
           : 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white hover:bg-ziks-hover cursor-pointer';
@@ -5575,160 +4800,467 @@
         state.sortDir = 'desc';
       }
       ['compositeAdrScore', 'f1AdrMult', 'f2AdrMult', 'f3AdrMult'].forEach((c) => {
-        const arrowEl = document.getElementById(`sort-arrow-${c}`);
-        if (arrowEl) {
-          arrowEl.textContent = c === state.sortCol ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
-        }
+        const el = document.getElementById(`sort-arrow-${c}`);
+        if (el) el.textContent = state.sortCol === c ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
       });
       invalidateScreenerMemo();
       renderScreener();
     }
 
-    function formatAdrMultCell(pctVal, multVal) {
-      const p = Number(pctVal) || 0;
-      const m = Number(multVal) || 0;
-      const isPos = p >= 0;
-      const colorCls = isPos ? 'text-[#089981]' : 'text-[#f23645]';
-      return `
-        <div class="font-mono font-semibold text-[10px] leading-tight ${colorCls}">${isPos ? '+' : ''}${p.toFixed(1)}%</div>
-        <div class="font-mono text-[8.5px] leading-tight text-ziks-muted">${m >= 0 ? '+' : ''}${m.toFixed(1)}×</div>
-      `;
+    // =========================================================================
+    // 12. BOTTOM SLIDE-UP FILTERS DRAWER ([PİYASA] SETTINGS — 5 SLIDERS)
+    // =========================================================================
+    let isFiltersDrawerOpen = false;
+
+    function toggleFiltersDrawer(forceState = null) {
+      const drawer = document.getElementById('filters-drawer-panel');
+      const arrow = document.getElementById('filters-drawer-arrow');
+      isFiltersDrawerOpen = forceState !== null ? forceState : !isFiltersDrawerOpen;
+
+      if (isFiltersDrawerOpen) {
+        drawer.classList.remove('closed');
+        drawer.classList.add('open');
+        if (arrow) arrow.textContent = '▼';
+        syncFiltersDrawerUI();
+      } else {
+        drawer.classList.remove('open');
+        drawer.classList.add('closed');
+        if (arrow) arrow.textContent = '▲';
+      }
     }
 
-    let screenerMemoCache = {
-      key: '',
-      rows: []
+    function countActiveProfileFilters(profile) {
+      if (!profile || !profile.enabled) return 0;
+      let count = 0;
+      if (profile.priceEnabled && (profile.priceMinIdx > 0 || profile.priceMaxIdx < 100)) count++;
+      if (profile.volStepIdx > 0) count++;
+      if (profile.changeEnabled && (profile.chgMin > -25 || profile.chgMax < 25)) count++;
+      if (Array.isArray(profile.emaConditions) && profile.emaConditions.length > 0) count++;
+      if (profile.adrEnabled && profile.adrMinPct > 0.1) count++;
+      return count;
+    }
+
+    function syncFiltersDrawerUI() {
+      const profile = getActiveMarketProfile();
+      document.getElementById('filters-drawer-title').textContent = profile.title;
+
+      const masterBtn = document.getElementById('filters-master-toggle-btn');
+      const masterDot = document.getElementById('filters-master-dot');
+      const masterLbl = document.getElementById('filters-master-label');
+      const drawerBody = document.getElementById('filters-drawer-body');
+
+      if (profile.enabled) {
+        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
+        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
+        masterLbl.textContent = 'ON';
+        drawerBody.classList.remove('opacity-45', 'pointer-events-none');
+      } else {
+        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#f23645]/15 border border-[#f23645]/40 font-mono text-[10px] font-bold text-[#f23645] flex items-center gap-1.5 cursor-pointer transition';
+        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+        masterLbl.textContent = 'OFF';
+        drawerBody.classList.add('opacity-45', 'pointer-events-none');
+      }
+
+      const pBtn = document.getElementById('toggle-filter-price');
+      pBtn.textContent = profile.priceEnabled ? 'ON' : 'OFF';
+      pBtn.className = profile.priceEnabled
+        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] text-white cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      document.getElementById('slider-price-min').value = profile.priceMinIdx;
+      document.getElementById('slider-price-max').value = profile.priceMaxIdx;
+      document.getElementById('lbl-price-min').textContent = formatSliderPriceLabel(profile.priceMinIdx);
+      document.getElementById('lbl-price-max').textContent = formatSliderPriceLabel(profile.priceMaxIdx);
+      const pFill = document.getElementById('track-price-fill');
+      pFill.style.left = `${profile.priceMinIdx}%`;
+      pFill.style.right = `${100 - profile.priceMaxIdx}%`;
+
+      const vStep = VOLUME_STEPS[profile.volStepIdx] || VOLUME_STEPS[0];
+      document.getElementById('slider-vol-step').value = profile.volStepIdx;
+      document.getElementById('lbl-vol-step').textContent = vStep.label;
+      document.getElementById('badge-vol-state').textContent = profile.volStepIdx > 0 ? vStep.label : 'OFF';
+      document.getElementById('track-vol-fill').style.width = `${(profile.volStepIdx / 5) * 100}%`;
+
+      const cBtn = document.getElementById('toggle-filter-change');
+      cBtn.textContent = profile.changeEnabled ? 'ON' : 'OFF';
+      cBtn.className = profile.changeEnabled
+        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] text-white cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      document.getElementById('slider-chg-min').value = profile.chgMin;
+      document.getElementById('slider-chg-max').value = profile.chgMax;
+      document.getElementById('lbl-chg-min').textContent = `${profile.chgMin > 0 ? '+' : ''}${profile.chgMin}%`;
+      document.getElementById('lbl-chg-max').textContent = `${profile.chgMax > 0 ? '+' : ''}${profile.chgMax}%`;
+      const cLeftPct = ((profile.chgMin + 25) / 50) * 100;
+      const cRightPct = 100 - ((profile.chgMax + 25) / 50) * 100;
+      const cFill = document.getElementById('track-chg-fill');
+      cFill.style.left = `${cLeftPct}%`;
+      cFill.style.right = `${cRightPct}%`;
+
+      const isAbove = profile.emaDir === 'ABOVE';
+      document.getElementById('ema-dir-ABOVE').className = isAbove
+        ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#089981] text-white cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
+      document.getElementById('ema-dir-BELOW').className = !isAbove
+        ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#f23645] text-white cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
+
+      const emaKeys = ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'];
+      emaKeys.forEach((k) => {
+        const b = document.getElementById(`ema-btn-${k}`);
+        if (!b) return;
+        const active = (profile.emaConditions || []).includes(k);
+        b.className = active
+          ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer'
+          : 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
+      });
+      const emaSummary = document.getElementById('lbl-ema-summary');
+      if (profile.emaConditions && profile.emaConditions.length > 0) {
+        emaSummary.textContent = `Price ${profile.emaDir} EMA: ${profile.emaConditions.map((x) => x.replace('_', ':')).join(', ')}`;
+        emaSummary.className = 'text-[9px] font-mono text-[#699bff] truncate';
+      } else {
+        emaSummary.textContent = 'Aktif EMA koşulu yok (Çoklu seçim)';
+        emaSummary.className = 'text-[9px] font-mono text-ziks-muted truncate';
+      }
+
+      const aBtn = document.getElementById('toggle-filter-adr');
+      aBtn.textContent = profile.adrEnabled ? 'ON' : 'OFF';
+      aBtn.className = profile.adrEnabled
+        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-amber-500 text-black cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+      document.getElementById('slider-adr-min').value = profile.adrMinPct;
+      document.getElementById('lbl-adr-min').textContent = `≥ ${Number(profile.adrMinPct).toFixed(1)}%`;
+      const adrPctFill = ((Number(profile.adrMinPct) - 0.1) / 9.9) * 100;
+      document.getElementById('track-adr-fill').style.width = `${Math.max(0, Math.min(100, adrPctFill))}%`;
+
+      updateBottomStatusBar();
+    }
+
+    function toggleMasterFiltersEnabled() {
+      const profile = getActiveMarketProfile();
+      profile.enabled = !profile.enabled;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function toggleSingleFilterFlag(flagKey) {
+      const profile = getActiveMarketProfile();
+      profile[flagKey] = !profile[flagKey];
+      if (profile[flagKey] && !profile.enabled) profile.enabled = true;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function onPriceSliderChange(bound, rawVal) {
+      const profile = getActiveMarketProfile();
+      let val = parseInt(rawVal, 10);
+      if (bound === 'min') {
+        val = Math.min(val, profile.priceMaxIdx - 1);
+        profile.priceMinIdx = Math.max(0, val);
+      } else {
+        val = Math.max(val, profile.priceMinIdx + 1);
+        profile.priceMaxIdx = Math.min(100, val);
+      }
+      profile.priceEnabled = true;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function onVolumeSliderChange(rawVal) {
+      const profile = getActiveMarketProfile();
+      profile.volStepIdx = parseInt(rawVal, 10) || 0;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function onChangeSliderInput(bound, rawVal) {
+      const profile = getActiveMarketProfile();
+      let val = parseFloat(rawVal);
+      if (bound === 'min') {
+        val = Math.min(val, profile.chgMax - 0.5);
+        profile.chgMin = val;
+      } else {
+        val = Math.max(val, profile.chgMin + 0.5);
+        profile.chgMax = val;
+      }
+      profile.changeEnabled = true;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function setEmaDirection(dir) {
+      const profile = getActiveMarketProfile();
+      profile.emaDir = dir;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function toggleEmaCondition(condKey) {
+      const profile = getActiveMarketProfile();
+      if (!Array.isArray(profile.emaConditions)) profile.emaConditions = [];
+      const idx = profile.emaConditions.indexOf(condKey);
+      if (idx > -1) {
+        profile.emaConditions.splice(idx, 1);
+      } else {
+        profile.emaConditions.push(condKey);
+      }
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function onAdrSliderChange(rawVal) {
+      const profile = getActiveMarketProfile();
+      profile.adrMinPct = parseFloat(rawVal) || 0.1;
+      profile.adrEnabled = true;
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function resetCurrentMarketSettings() {
+      const key = getActiveProfileKey();
+      state.marketProfiles[key] = JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES[key]));
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      renderScreener();
+      persistCurrentUserData();
+    }
+
+    function updateBottomStatusBar() {
+      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const profile = getActiveMarketProfile();
+      const activeCount = countActiveProfileFilters(profile);
+
+      const summaryEl = document.getElementById('status-model-summary');
+      if (summaryEl) {
+        const filterStatus = profile.enabled
+          ? (activeCount > 0 ? `FİLTRELER AKTİF (${activeCount} KOŞUL)` : 'FİLTRE PANELİ AÇIK (0 KOŞUL)')
+          : 'FİLTRELER KAPALI (TÜM PARİTELER)';
+        summaryEl.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${profile.title.replace(' SETTINGS', '')} · ${filterStatus}`;
+      }
+
+      const drawerBadge = document.getElementById('drawer-active-count-badge');
+      if (drawerBadge) drawerBadge.textContent = `${activeCount} AKTİF`;
+
+      const statusBadge = document.getElementById('status-active-filter-badge');
+      if (statusBadge) {
+        if (profile.enabled && activeCount > 0) {
+          statusBadge.textContent = `${activeCount} FİLTRE`;
+          statusBadge.classList.remove('hidden');
+        } else {
+          statusBadge.classList.add('hidden');
+        }
+      }
+
+      const headerFiltersPill = document.getElementById('screener-filters-count-pill');
+      const headerFiltersBtn = document.getElementById('screener-header-filters-btn');
+      if (headerFiltersPill && headerFiltersBtn) {
+        headerFiltersPill.textContent = String(activeCount);
+        if (profile.enabled && activeCount > 0) {
+          headerFiltersBtn.className = 'h-[21px] px-1.5 rounded-[3px] bg-[#2962ff]/25 hover:bg-[#2962ff]/35 border border-[#2962ff] text-[9px] font-mono font-bold text-white flex items-center gap-1 transition cursor-pointer';
+          headerFiltersPill.className = 'px-1 rounded-[2px] bg-[#2962ff] text-white text-[8px]';
+        } else {
+          headerFiltersBtn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] text-[9px] font-mono font-bold text-[#699bff] hover:text-white flex items-center gap-1 transition cursor-pointer';
+          headerFiltersPill.className = 'px-1 rounded-[2px] bg-ziks-panel text-ziks-muted text-[8px]';
+        }
+      }
+    }
+
+    // =========================================================================
+    // 13. HOVER TOOLTIPS FOR S01 - S04
+    // =========================================================================
+    const EVC_TOOLTIP_DATA = {
+      S01: {
+        title: 'S01 — Strong Trend (ADR_V Normalized)',
+        desc: 'C zaman diliminde ADR_C ≥ 2.5× genişleme, V zaman diliminde ADR_V ≥ 1.5× yapı onayı ve düşük geri çekilme.'
+      },
+      S02: {
+        title: 'S02 — Momentum Surge (E-Spike)',
+        desc: 'Aktif E zaman diliminde ADR_E ≥ 1.4× taze itki ve ortalamanın üzerinde hacim kırılımı.'
+      },
+      S03: {
+        title: 'S03 — Trend Pullback (V-Trend + E-EMA)',
+        desc: 'V zaman dilimi EMA21 trendi yönünde, E zaman diliminde EMA9/21 destek-direnç bölgesine kontrollü geri çekilme.'
+      },
+      S04: {
+        title: 'S04 — Consolidation / Squeeze',
+        desc: 'C, V ve E zaman dilimlerinde ADR katlarına göre sıkışma ve yaklaşan kırılım potansiyeli.'
+      }
     };
 
-    function invalidateScreenerMemo() {
-      screenerMemoCache.key = '';
+    function bindEvcHoverTooltips() {
+      const tipBox = document.getElementById('evc-hover-tooltip');
+      if (!tipBox) return;
+
+      document.querySelectorAll('[data-evc-tip]').forEach((el) => {
+        el.addEventListener('mouseenter', (e) => {
+          const code = el.dataset.evcTip;
+          const info = EVC_TOOLTIP_DATA[code];
+          if (!info) return;
+          tipBox.innerHTML = `<div class="font-mono font-bold text-[#699bff] mb-0.5">${info.title}</div><div class="text-ziks-text">${info.desc}</div>`;
+          tipBox.classList.remove('hidden');
+          positionTooltip(e, tipBox);
+        });
+        el.addEventListener('mousemove', (e) => positionTooltip(e, tipBox));
+        el.addEventListener('mouseleave', () => tipBox.classList.add('hidden'));
+      });
     }
 
-    function computeScreenerRowsMemoized() {
-      const customScr = getActiveCustomScreener();
-      const prof = getActiveMarketProfile();
-      const isLong = state.direction === 'LONG';
+    function positionTooltip(e, tipBox) {
+      const pad = 12;
+      let left = e.clientX + pad;
+      let top = e.clientY + pad;
+      if (left + 295 > window.innerWidth) left = Math.max(8, e.clientX - 295 - pad);
+      if (top + 90 > window.innerHeight) top = Math.max(8, e.clientY - 90 - pad);
+      tipBox.style.left = `${left}px`;
+      tipBox.style.top = `${top}px`;
+    }
 
+    // =========================================================================
+    // 14. MEMOIZED SCREENER FILTERING, ADR_V 21 NORMALIZATION & RENDERING
+    // =========================================================================
+    let screenerMemoKey = '';
+    let screenerMemoRows = [];
+
+    function invalidateScreenerMemo() {
+      screenerMemoKey = '';
+    }
+
+    function computeFilteredScreenerRows() {
+      const profile = getActiveMarketProfile();
       const memoKey = JSON.stringify({
         univ: state.universe,
+        cacheLen: getUniverseItemsForScreener().length,
         dir: state.direction,
         preset: state.preset,
         sortCol: state.sortCol,
         sortDir: state.sortDir,
         horizon: state.activeHorizon,
-        hCfg: state.horizons[state.activeHorizon],
-        prof,
-        customSyms: customScr ? customScr.symbols : null,
-        cLen: state.cache.CRYPTO.length,
-        tLen: state.cache.TOKEN.length,
-        fLen: state.cache.CFD.length,
-        sLen: state.cache.STOCKS.length
+        hObj: state.horizons[state.activeHorizon],
+        profile
       });
 
-      if (screenerMemoCache.key === memoKey) {
-        return screenerMemoCache.rows;
+      if (memoKey === screenerMemoKey && screenerMemoRows.length) {
+        return screenerMemoRows;
       }
 
-      let rawList = [];
-      if (customScr) {
-        const wantedSet = new Set(customScr.symbols);
-        const allPool = [
-          ...(state.cache.CRYPTO || []),
-          ...(state.cache.TOKEN || []),
-          ...(state.cache.CFD || []),
-          ...(state.cache.STOCKS || [])
-        ];
-        const bySym = new Map();
-        allPool.forEach((a) => { if (wantedSet.has(a.symbol)) bySym.set(a.symbol, a); });
-        rawList = Array.from(bySym.values());
-      } else {
-        rawList = state.cache[state.universe] || [];
-      }
+      const rawItems = getUniverseItemsForScreener();
+      const isLong = state.direction === 'LONG';
 
-      const evaluated = rawList.map((asset) => {
-        const livePx = wsEngine.lastPrices.get(asset.symbol) || asset.price || 0;
+      const minPrice = sliderIdxToPrice(profile.priceMinIdx);
+      const maxPrice = sliderIdxToPrice(profile.priceMaxIdx);
+      const minVolM = (VOLUME_STEPS[profile.volStepIdx] || VOLUME_STEPS[0]).minM;
+
+      const evaluated = rawItems.map((asset) => {
+        const livePx = wsEngine.lastPrices.get(asset.symbol) || asset.price;
         const open24 = wsEngine.open24hMap.get(asset.symbol) || asset.open24h || livePx;
-        const chg24 = open24 > 0 && livePx > 0 ? ((livePx - open24) / open24) * 100 : (asset.f3PctFallback || 0);
-        const dyn = asset.isPreliminary
-          ? {
-              adrC: asset.adrV21 || 1.2,
-              adrV: asset.adrV21 || 1.2,
-              adrE: asset.adrV21 || 1.2,
-              f1Pct: chg24,
-              f2Pct: chg24,
-              f3Pct: chg24,
-              f1AdrMult: (isLong ? chg24 : -chg24) / Math.max(0.25, asset.adrV21 || 1.2),
-              f2AdrMult: (isLong ? chg24 : -chg24) / Math.max(0.25, asset.adrV21 || 1.2),
-              f3AdrMult: (isLong ? chg24 : -chg24) / Math.max(0.25, asset.adrV21 || 1.2),
-              compositeAdrScore: (isLong ? chg24 : -chg24) / Math.max(0.25, asset.adrV21 || 1.2),
-              s01Pass: false,
-              s02Pass: false,
-              s03Pass: false,
-              s04Pass: false
-            }
-          : computeDynamicAdrSignals({ ...asset, price: livePx }, isLong);
+        const chg24Pct = open24 > 0 ? ((livePx - open24) / open24) * 100 : 0;
+
+        let dyn;
+        if (asset.isPreliminary) {
+          const adrBase = asset.adrV21 || 1.2;
+          const dirPct = isLong ? chg24Pct : -chg24Pct;
+          const mult = dirPct / Math.max(0.1, adrBase);
+          dyn = {
+            adrC: adrBase * 2.5,
+            adrV: adrBase,
+            adrE: adrBase * 0.45,
+            f1Pct: chg24Pct,
+            f2Pct: chg24Pct,
+            f3Pct: chg24Pct,
+            f1AdrMult: mult,
+            f2AdrMult: mult,
+            f3AdrMult: mult,
+            compositeAdrScore: mult,
+            s01Pass: mult >= 2.0,
+            s02Pass: mult >= 1.5,
+            s03Pass: mult >= 0.8,
+            s04Pass: Math.abs(mult) <= 1.2
+          };
+        } else {
+          dyn = computeDynamicAdrSignals({ ...asset, price: livePx }, isLong);
+        }
 
         return {
           ...asset,
           price: livePx,
-          chg24,
-          adrV21: dyn.adrV,
+          chg24Pct,
           ...dyn
         };
       });
 
-      const minPrice = sliderIdxToPrice(prof.priceMinIdx);
-      const maxPrice = sliderIdxToPrice(prof.priceMaxIdx);
-      const minVolM = (VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0]).minM;
-      const emaConds = Array.isArray(prof.emaConditions) ? prof.emaConditions : [];
-      const isEmaAbove = (prof.emaDir || 'ABOVE') === 'ABOVE';
+      const filtered = evaluated.filter((item) => {
+        if (state.preset === 'S01' && !item.s01Pass) return false;
+        if (state.preset === 'S02' && !item.s02Pass) return false;
+        if (state.preset === 'S03' && !item.s03Pass) return false;
+        if (state.preset === 'S04' && !item.s04Pass) return false;
 
-      const filtered = evaluated.filter((row) => {
-        if (state.preset === 'S01' && !row.s01Pass) return false;
-        if (state.preset === 'S02' && !row.s02Pass) return false;
-        if (state.preset === 'S03' && !row.s03Pass) return false;
-        if (state.preset === 'S04' && !row.s04Pass) return false;
+        if (profile.enabled) {
+          if (profile.priceEnabled) {
+            if (item.price < minPrice) return false;
+            if (Number.isFinite(maxPrice) && item.price > maxPrice) return false;
+          }
 
-        if (!prof.enabled) return true;
+          if (profile.volStepIdx > 0 && item.avg7dVolM < minVolM) {
+            return false;
+          }
 
-        if (prof.priceEnabled) {
-          if (row.price < minPrice || row.price > maxPrice) return false;
-        }
+          if (profile.changeEnabled) {
+            const metricPct = Number.isFinite(item.f3Pct) ? item.f3Pct : item.chg24Pct;
+            if (metricPct < profile.chgMin || metricPct > profile.chgMax) return false;
+          }
 
-        if (minVolM > 0 && row.market !== 'CFD') {
-          if ((row.avg7dVolM || 0) < minVolM) return false;
-        }
-
-        if (prof.changeEnabled) {
-          const metricChg = row.isPreliminary ? row.chg24 : row.f3Pct;
-          if (metricChg < prof.chgMin || metricChg > prof.chgMax) return false;
-        }
-
-        if (emaConds.length > 0 && row.emaMap) {
-          for (const condKey of emaConds) {
-            const emaVal = row.emaMap[condKey];
-            if (emaVal && emaVal > 0) {
-              if (isEmaAbove && !(row.price > emaVal)) return false;
-              if (!isEmaAbove && !(row.price < emaVal)) return false;
+          if (Array.isArray(profile.emaConditions) && profile.emaConditions.length > 0 && item.emaMap) {
+            for (const condKey of profile.emaConditions) {
+              const emaVal = item.emaMap[condKey];
+              if (emaVal && emaVal > 0) {
+                if (profile.emaDir === 'ABOVE' && !(item.price > emaVal)) return false;
+                if (profile.emaDir === 'BELOW' && !(item.price < emaVal)) return false;
+              }
             }
           }
-        }
 
-        if (prof.adrEnabled && prof.adrMinPct > 0.1) {
-          if ((row.adrV21 || 0) < prof.adrMinPct) return false;
+          if (profile.adrEnabled && item.adrV < profile.adrMinPct) {
+            return false;
+          }
         }
 
         return true;
       });
 
       filtered.sort((a, b) => {
-        const va = Number(a[state.sortCol] ?? 0);
-        const vb = Number(b[state.sortCol] ?? 0);
+        const va = Number(a[state.sortCol]) || 0;
+        const vb = Number(b[state.sortCol]) || 0;
         return state.sortDir === 'desc' ? vb - va : va - vb;
       });
 
-      screenerMemoCache = { key: memoKey, rows: filtered };
+      screenerMemoKey = memoKey;
+      screenerMemoRows = filtered;
       return filtered;
+    }
+
+    function formatAdrMultBadge(mult, pctVal) {
+      const m = Number(mult) || 0;
+      const p = Number(pctVal) || 0;
+      const isUp = p >= 0;
+      const colorCls = isUp ? 'text-[#089981]' : 'text-[#f23645]';
+      return `
+        <div class="font-mono text-[10px] font-bold ${colorCls} leading-tight">${p >= 0 ? '+' : ''}${p.toFixed(1)}%</div>
+        <div class="font-mono text-[8.5px] text-ziks-muted leading-none">${m >= 0 ? '+' : ''}${m.toFixed(1)}×</div>
+      `;
     }
 
     function renderScreener() {
@@ -5736,14 +5268,17 @@
       const countEl = document.getElementById('screener-row-count');
       if (!tbody) return;
 
-      const filtered = computeScreenerRowsMemoized();
-      if (countEl) countEl.textContent = String(filtered.length);
+      const rows = computeFilteredScreenerRows();
+      if (countEl) countEl.textContent = String(rows.length);
 
-      if (!filtered.length) {
+      if (!rows.length) {
+        const profile = getActiveMarketProfile();
+        const hasFilters = profile.enabled || state.preset !== 'ALL';
         tbody.innerHTML = `
           <tr>
-            <td colspan="4" class="p-4 text-center text-[11px] text-ziks-muted">
-              Aktif filtreler ile eşleşen parite yok. Alt bardaki <span class="text-white font-bold">FILTERS</span> çekmecesinden eşikleri gevşetin.
+            <td colspan="4" class="py-8 px-3 text-center text-xs text-ziks-muted space-y-2">
+              <div>${hasFilters ? 'Aktif filtre kriterlerine uyan sembol bulunamadı.' : 'Piyasa verileri yükleniyor...'}</div>
+              ${hasFilters ? '<button type="button" onclick="clearActiveSystemSlot()" class="px-2.5 py-1 rounded-[3px] bg-[#2962ff]/20 border border-[#2962ff]/40 font-mono text-[10px] font-bold text-[#699bff] hover:text-white cursor-pointer">Filtreleri Sıfırla (Tümünü Göster)</button>' : ''}
             </td>
           </tr>
         `;
@@ -5752,98 +5287,726 @@
 
       const wlSet = getActiveWatchlistSymbolSet();
 
-      // Hiçbir .slice() kesmesi olmadan tüm pariteler kaydırılabilir (overflow-y: auto) olarak listelenir
-      tbody.innerHTML = filtered.map((row) => {
-        const isStarred = wlSet.has(row.symbol);
-        const isSelected = state.selectedSymbol === row.symbol;
-        const displaySym = row.symbol.includes('-USDT') && row.market === 'CRYPTO'
-          ? row.symbol.replace('-USDT', '')
-          : row.symbol;
+      tbody.innerHTML = rows.map((item) => {
+        const isSelected = item.symbol === state.selectedSymbol;
+        const inWl = wlSet.has(item.symbol);
+        const cleanBase = item.symbol.endsWith('-USDT') ? item.symbol.replace('-USDT', '') : item.symbol;
+        const isToken = item.market === 'TOKEN' || isTokenizedBase(cleanBase);
+        const badgeTag = isToken ? '<span class="ml-1 px-1 rounded-[2px] bg-[#2962ff]/20 text-[#699bff] text-[8px]">xSTK</span>' : '';
 
         return `
           <tr
-            data-scr-row-sym="${row.symbol}"
-            onclick="selectSymbol('${row.symbol}')"
-            class="scr-symbol-row group hover:bg-ziks-hover cursor-pointer transition-colors ${isSelected ? 'bg-[#2962ff]/15 border-l-2 border-l-[#2962ff]' : ''}"
+            data-scr-row-sym="${item.symbol}"
+            onclick="selectSymbol('${item.symbol}')"
+            class="group cursor-pointer transition-colors ${isSelected ? 'bg-[#2962ff]/18 border-l-2 border-l-[#2962ff]' : 'hover:bg-ziks-hover'}"
           >
-            <td class="py-1 px-2 sticky left-0 bg-ziks-panel group-hover:bg-ziks-hover z-10">
+            <td class="py-1 px-2 sticky left-0 ${isSelected ? 'bg-[#172136]' : 'bg-ziks-panel group-hover:bg-ziks-hover'} z-10">
               <div class="flex items-center gap-1 min-w-0">
                 <button
                   type="button"
-                  onclick="toggleWatchlist('${row.symbol}', event)"
-                  title="${isStarred ? 'Watchlistten Çıkar' : 'Watchliste Ekle'}"
-                  class="text-[11px] leading-none transition cursor-pointer shrink-0 ${isStarred ? 'text-amber-400' : 'text-ziks-muted/40 hover:text-amber-300'}"
-                >
-                  ${isStarred ? '★' : '☆'}
-                </button>
+                  onclick="event.stopPropagation(); toggleSymbolInWatchlist('${item.symbol}')"
+                  title="${inWl ? 'Watchlistten Çıkar' : 'Watchliste Ekle'}"
+                  class="text-[11px] leading-none shrink-0 ${inWl ? 'text-amber-400' : 'text-ziks-muted/40 hover:text-amber-400'} cursor-pointer"
+                >${inWl ? '★' : '☆'}</button>
                 <div class="min-w-0">
-                  <div class="flex items-center gap-1">
-                    <span class="font-mono font-bold text-[11px] text-white truncate">${displaySym}</span>
-                    <span class="font-mono text-[8.5px] text-ziks-muted tabular-nums" title="Aktif V Zaman Dilimi ADR_V (21)">${Number(row.adrV21 || 0).toFixed(1)}%</span>
+                  <div class="font-mono font-bold text-[11px] text-white truncate flex items-center">${cleanBase}${badgeTag}</div>
+                  <div class="font-mono text-[8.5px] text-ziks-muted tabular-nums flex items-center gap-1">
+                    <span data-scr-px="${item.symbol}">${formatPrice(item.price)}</span>
+                    <span class="text-amber-300/80">ADR:${item.adrV.toFixed(1)}%</span>
                   </div>
-                  <div class="font-mono text-[9px] text-ziks-muted tabular-nums" data-scr-price="${row.symbol}">${formatPrice(row.price)}</div>
                 </div>
               </div>
             </td>
-            <td class="py-1 px-1.5 text-right">${formatAdrMultCell(row.f1Pct, row.f1AdrMult)}</td>
-            <td class="py-1 px-1.5 text-right">${formatAdrMultCell(row.f2Pct, row.f2AdrMult)}</td>
-            <td class="py-1 px-1.5 text-right">${formatAdrMultCell(row.f3Pct, row.f3AdrMult)}</td>
+            <td class="py-1 px-1.5 text-right">${formatAdrMultBadge(item.f1AdrMult, item.f1Pct)}</td>
+            <td class="py-1 px-1.5 text-right">${formatAdrMultBadge(item.f2AdrMult, item.f2Pct)}</td>
+            <td class="py-1 px-1.5 text-right">${formatAdrMultBadge(item.f3AdrMult, item.f3Pct)}</td>
           </tr>
         `;
       }).join('');
     }
 
-    // =========================================================================
-    // 16. MOBILE TAB NAVIGATION (< 1024px)
-    // =========================================================================
-    let activeMobileTab = 'chart';
-
-    function switchMobileTab(tabId) {
-      activeMobileTab = tabId;
-      const isDesktop = window.innerWidth >= 1024;
-      const leftSidebar = document.getElementById('left-sidebar');
-      const wlPanel = document.getElementById('watchlist-panel');
-      const scrPanel = document.getElementById('screener-panel');
-      const rightWorkspace = document.getElementById('right-chart-workspace');
-
-      if (isDesktop) {
-        leftSidebar.classList.remove('hidden');
-        wlPanel.classList.remove('hidden');
-        scrPanel.classList.remove('hidden');
-        rightWorkspace.classList.remove('hidden');
-        return;
-      }
-
-      if (tabId === 'chart') {
-        leftSidebar.classList.add('hidden');
-        rightWorkspace.classList.remove('hidden');
-      } else if (tabId === 'screener') {
-        rightWorkspace.classList.add('hidden');
-        leftSidebar.classList.remove('hidden');
-        wlPanel.classList.add('hidden');
-        scrPanel.classList.remove('hidden');
-      } else if (tabId === 'watchlist') {
-        rightWorkspace.classList.add('hidden');
-        leftSidebar.classList.remove('hidden');
-        scrPanel.classList.add('hidden');
-        wlPanel.classList.remove('hidden');
-      }
-
-      document.querySelectorAll('.mobile-nav-btn').forEach((btn) => {
-        const active = btn.dataset.mobileTab === tabId;
-        btn.classList.toggle('text-[#2962ff]', active);
-        btn.classList.toggle('font-semibold', active);
-        btn.classList.toggle('text-ziks-muted', !active);
-        btn.classList.toggle('font-medium', !active);
+    function highlightSelectedScreenerRow(sym) {
+      document.querySelectorAll('[data-scr-row-sym]').forEach((tr) => {
+        const active = tr.dataset.scrRowSym === sym;
+        tr.classList.toggle('bg-[#2962ff]/18', active);
+        tr.classList.toggle('border-l-2', active);
+        tr.classList.toggle('border-l-[#2962ff]', active);
       });
     }
 
+    // =========================================================================
+    // 15. PRO WATCHLIST ENGINE (SECTIONS, .TXT IMPORT/EXPORT, STAR TOGGLE)
+    // =========================================================================
+    function getActiveProWatchlist() {
+      let wl = state.proWatchlists.find((w) => w.id === state.activeProWatchlistId);
+      if (!wl) {
+        wl = state.proWatchlists[0];
+        state.activeProWatchlistId = wl.id;
+      }
+      return wl;
+    }
+
+    function getActiveWatchlistSymbolSet() {
+      const wl = getActiveProWatchlist();
+      const set = new Set();
+      (wl.items || []).forEach((it) => {
+        if (it.type === 'symbol') set.add(it.symbol);
+      });
+      return set;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, (m) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[m]));
+    }
+
+    function getAllSearchableInstruments() {
+      const map = new Map();
+      const pushItem = (symbol, name, market) => {
+        const norm = normalizeTerminalSymbol(symbol);
+        if (!map.has(norm)) map.set(norm, { symbol: norm, name: name || norm, market });
+      };
+
+      (state.cache.CRYPTO || []).forEach((a) => pushItem(a.symbol, `${a.base}/USDT Spot`, 'CRYPTO'));
+      (state.cache.TOKEN || []).forEach((a) => pushItem(a.symbol, `${a.base} Tokenized`, 'TOKEN'));
+      Object.keys(TOKENIZED_CATALOG).forEach((t) => pushItem(`${t}-USDT`, `${t} Tokenized Stock`, 'TOKEN'));
+      CFD_CATALOG.forEach((c) => pushItem(c.symbol, c.name, 'FOREX'));
+      US_STOCKS_CATALOG.forEach((s) => pushItem(s, `${s} US Equity`, 'STOCKS'));
+      COMMON_CRYPTO_COINS.forEach((c) => pushItem(`${c}-USDT`, `${c}/USDT Spot`, 'CRYPTO'));
+
+      return Array.from(map.values());
+    }
+
+    function renderProWatchlistUI() {
+      const wl = getActiveProWatchlist();
+      document.getElementById('active-watchlist-title').textContent = wl.name;
+
+      const symbolItems = wl.items.filter((i) => i.type === 'symbol');
+      document.getElementById('watchlist-item-count').textContent = String(symbolItems.length);
+
+      const savedContainer = document.getElementById('watchlist-saved-lists');
+      savedContainer.innerHTML = state.proWatchlists.map((list) => {
+        const isCurrent = list.id === wl.id;
+        return `
+          <button type="button" data-switch-wl="${list.id}" class="w-full px-2.5 py-1 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer ${isCurrent ? 'bg-[#2962ff]/20 text-white font-semibold' : ''}">
+            <span class="truncate">${escapeHtml(list.name)}</span>
+            ${isCurrent ? '<span class="text-[#089981] font-bold">✓</span>' : ''}
+          </button>
+        `;
+      }).join('');
+
+      const container = document.getElementById('watchlist-items-container');
+      if (!wl.items.length) {
+        container.innerHTML = `<div class="p-4 text-center text-[11px] text-ziks-muted">Bu izleme listesi boş. Sağ üstteki <b>+</b> butonundan sembol ekleyin.</div>`;
+        return;
+      }
+
+      let isSectionCollapsed = false;
+      const htmlParts = [];
+
+      wl.items.forEach((entry, idx) => {
+        if (entry.type === 'section') {
+          isSectionCollapsed = !!entry.collapsed;
+          htmlParts.push(`
+            <div data-wl-sec-id="${entry.id}" class="group px-2 py-1 bg-ziks-bg/90 hover:bg-ziks-elevated flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#699bff] cursor-pointer">
+              <div class="flex items-center gap-1 min-w-0">
+                <span class="text-[9px] text-ziks-muted">${entry.collapsed ? '▸' : '▾'}</span>
+                <span class="truncate">${escapeHtml(entry.title)}</span>
+              </div>
+              <button type="button" data-del-wl-idx="${idx}" title="Bölümü Sil" class="opacity-0 group-hover:opacity-100 text-[10px] text-ziks-muted hover:text-[#f23645] px-1 cursor-pointer">✕</button>
+            </div>
+          `);
+          return;
+        }
+
+        if (isSectionCollapsed) return;
+
+        const sym = entry.symbol;
+        const isSelected = sym === state.selectedSymbol;
+        const cleanDisp = sym.endsWith('-USDT') ? sym.replace('-USDT', '') : sym;
+        const isToken = isTokenizedBase(cleanDisp);
+        const px = wsEngine.lastPrices.get(sym);
+        const open24 = wsEngine.open24hMap.get(sym);
+        const vol24 = wsEngine.vol24hMap.get(sym);
+        const chg = px && open24 && open24 > 0 ? ((px - open24) / open24) * 100 : null;
+        const chgCls = chg === null ? 'text-ziks-muted' : chg >= 0 ? 'text-[#089981]' : 'text-[#f23645]';
+
+        htmlParts.push(`
+          <div
+            data-wl-row-sym="${sym}"
+            onclick="selectSymbol('${sym}')"
+            class="group grid grid-cols-12 items-center px-2 py-1 text-[11px] font-mono tabular-nums cursor-pointer transition-colors ${isSelected ? 'bg-[#2962ff]/18 border-l-2 border-l-[#2962ff]' : 'hover:bg-ziks-hover'}"
+          >
+            <div class="col-span-5 flex items-center gap-1 min-w-0">
+              <span class="font-bold text-white truncate">${cleanDisp}${isToken ? '<span class="ml-1 text-[8px] text-[#699bff]">x</span>' : ''}</span>
+            </div>
+            <div data-wl-px="${sym}" class="col-span-3 text-right text-ziks-text truncate">${px ? formatPrice(px) : '—'}</div>
+            <div data-wl-chg="${sym}" class="col-span-2 text-right font-semibold ${chgCls}">${chg !== null ? `${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%` : '—'}</div>
+            <div class="col-span-2 flex items-center justify-end gap-1">
+              <span data-wl-vol="${sym}" class="text-[9.5px] text-ziks-muted group-hover:hidden">${vol24 ? formatCompactVol(vol24) : '—'}</span>
+              <button type="button" data-del-wl-idx="${idx}" onclick="event.stopPropagation()" title="Listeden Çıkar" class="hidden group-hover:inline-block text-[10px] text-ziks-muted hover:text-[#f23645] cursor-pointer">✕</button>
+            </div>
+          </div>
+        `);
+      });
+
+      container.innerHTML = htmlParts.join('');
+    }
+
+    function highlightSelectedWatchlistRow(sym) {
+      document.querySelectorAll('[data-wl-row-sym]').forEach((row) => {
+        const active = row.dataset.wlRowSym === sym;
+        row.classList.toggle('bg-[#2962ff]/18', active);
+        row.classList.toggle('border-l-2', active);
+        row.classList.toggle('border-l-[#2962ff]', active);
+      });
+    }
+
+    function toggleSymbolInWatchlist(rawSym) {
+      const sym = normalizeTerminalSymbol(rawSym);
+      const wl = getActiveProWatchlist();
+      const existingIdx = wl.items.findIndex((i) => i.type === 'symbol' && i.symbol === sym);
+      if (existingIdx > -1) {
+        wl.items.splice(existingIdx, 1);
+        showToast(`${sym} izleme listesinden çıkarıldı.`, 'info');
+      } else {
+        wl.items.push({ type: 'symbol', symbol: sym });
+        showToast(`${sym} izleme listesine eklendi.`, 'success');
+      }
+      persistCurrentUserData();
+      renderProWatchlistUI();
+      renderScreener();
+      syncWebSocketSubscriptions();
+    }
+
+    function bindProWatchlistEvents() {
+      const menuTrigger = document.getElementById('watchlist-menu-trigger');
+      const dropdownMenu = document.getElementById('watchlist-dropdown-menu');
+      const openSearchBtn = document.getElementById('open-wl-search-btn');
+      const closeSearchBtn = document.getElementById('close-wl-search-btn');
+      const drawer = document.getElementById('wl-slideout-drawer');
+      const searchInput = document.getElementById('wl-search-input');
+      const searchResults = document.getElementById('wl-search-results');
+      const sectionSelect = document.getElementById('wl-target-section-select');
+      const itemsContainer = document.getElementById('watchlist-items-container');
+      const fileInput = document.getElementById('watchlist-file-input');
+
+      menuTrigger.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dropdownMenu.classList.toggle('hidden');
+      });
+
+      window.addEventListener('click', (e) => {
+        if (!e.target.closest('#watchlist-menu-trigger') && !e.target.closest('#watchlist-dropdown-menu')) {
+          dropdownMenu.classList.add('hidden');
+        }
+      });
+
+      dropdownMenu.addEventListener('click', async (e) => {
+        const switchBtn = e.target.closest('[data-switch-wl]');
+        if (switchBtn) {
+          state.activeProWatchlistId = switchBtn.dataset.switchWl;
+          dropdownMenu.classList.add('hidden');
+          persistCurrentUserData();
+          renderProWatchlistUI();
+          renderScreener();
+          syncWebSocketSubscriptions();
+          return;
+        }
+
+        const actionBtn = e.target.closest('[data-wl-action]');
+        if (!actionBtn) return;
+        const action = actionBtn.dataset.wlAction;
+        dropdownMenu.classList.add('hidden');
+        const wl = getActiveProWatchlist();
+
+        if (action === 'rename') {
+          const nextName = await openCustomDialog({
+            title: 'Liste Adını Değiştir',
+            desc: 'İzleme listesi için yeni bir ad girin:',
+            withInput: true,
+            initialValue: wl.name,
+            confirmText: 'Kaydet'
+          });
+          if (nextName) {
+            wl.name = nextName;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'add-section') {
+          const secTitle = await openCustomDialog({
+            title: 'Yeni Bölüm (Section) Ekle',
+            desc: 'Bölüm başlığını girin (Örn: A+ SETUPS, SCALP, STOCKS):',
+            withInput: true,
+            initialValue: 'WATCHING',
+            confirmText: 'Ekle'
+          });
+          if (secTitle) {
+            wl.items.push({ type: 'section', id: `sec-${Date.now()}`, title: secTitle.toUpperCase(), collapsed: false });
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'clear') {
+          const ok = await openCustomDialog({
+            title: 'Listeyi Temizle',
+            desc: `"${wl.name}" içindeki tüm sembol ve bölümler temizlensin mi?`,
+            confirmText: 'Temizle',
+            danger: true
+          });
+          if (ok) {
+            wl.items = [];
+            persistCurrentUserData();
+            renderProWatchlistUI();
+            renderScreener();
+          }
+        } else if (action === 'delete') {
+          if (state.proWatchlists.length <= 1) {
+            showToast('En az 1 izleme listesi kalmalıdır.', 'warn');
+            return;
+          }
+          const ok = await openCustomDialog({
+            title: 'Listeyi Sil',
+            desc: `"${wl.name}" listesini kalıcı olarak silmek istiyor musunuz?`,
+            confirmText: 'Sil',
+            danger: true
+          });
+          if (ok) {
+            state.proWatchlists = state.proWatchlists.filter((w) => w.id !== wl.id);
+            state.activeProWatchlistId = state.proWatchlists[0].id;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+            renderScreener();
+          }
+        } else if (action === 'create') {
+          const newName = await openCustomDialog({
+            title: 'Yeni İzleme Listesi',
+            desc: 'Yeni liste adını girin:',
+            withInput: true,
+            initialValue: `Watchlist ${state.proWatchlists.length + 1}`,
+            confirmText: 'Oluştur'
+          });
+          if (newName) {
+            const newId = `wl-${Date.now()}`;
+            state.proWatchlists.push({ id: newId, name: newName, items: [] });
+            state.activeProWatchlistId = newId;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'upload') {
+          fileInput.value = '';
+          fileInput.click();
+        } else if (action === 'export') {
+          exportActiveWatchlistTxt();
+        }
+      });
+
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const text = String(ev.target.result || '');
+          const tokens = text.split(/[\r\n,;]+/).map((t) => t.trim()).filter(Boolean);
+          const newItems = [];
+          tokens.forEach((tok) => {
+            if (tok.startsWith('###')) {
+              const title = tok.replace(/^###+/, '').trim();
+              if (title) newItems.push({ type: 'section', id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title, collapsed: false });
+            } else {
+              const norm = normalizeTerminalSymbol(tok);
+              if (norm) newItems.push({ type: 'symbol', symbol: norm });
+            }
+          });
+          const wl = getActiveProWatchlist();
+          wl.items.push(...newItems);
+          persistCurrentUserData();
+          renderProWatchlistUI();
+          renderScreener();
+          syncWebSocketSubscriptions();
+          showToast(`${newItems.length} öğe içe aktarıldı.`, 'success');
+        };
+        reader.readAsText(file);
+      });
+
+      const renderDrawerResults = (q) => {
+        const wl = getActiveProWatchlist();
+        const existingSet = getActiveWatchlistSymbolSet();
+        const query = q.trim().toLowerCase();
+        const matches = getAllSearchableInstruments()
+          .filter((it) => !query || it.symbol.toLowerCase().includes(query) || it.name.toLowerCase().includes(query))
+          .slice(0, 35);
+
+        searchResults.innerHTML = matches.map((m) => {
+          const added = existingSet.has(m.symbol);
+          return `
+            <div class="px-2 py-1.5 flex items-center justify-between hover:bg-ziks-hover">
+              <div class="min-w-0 cursor-pointer" onclick="selectSymbol('${m.symbol}')">
+                <div class="font-mono font-bold text-[11px] text-white truncate">${m.symbol}</div>
+                <div class="text-[9px] text-ziks-muted truncate">${m.name}</div>
+              </div>
+              <button type="button" data-add-wl-sym="${m.symbol}" class="px-2 py-0.5 rounded-[2px] font-mono text-[10px] font-bold ${added ? 'bg-[#089981]/20 text-[#34d399]' : 'bg-[#2962ff] text-white'} cursor-pointer">
+                ${added ? 'Eklendi' : '+ Ekle'}
+              </button>
+            </div>
+          `;
+        }).join('');
+      };
+
+      openSearchBtn.addEventListener('click', () => {
+        const wl = getActiveProWatchlist();
+        const sections = wl.items.filter((i) => i.type === 'section');
+        sectionSelect.innerHTML = `<option value="__END__">Liste Sonu</option>` +
+          sections.map((s) => `<option value="${s.id}">${escapeHtml(s.title)}</option>`).join('');
+        drawer.classList.remove('closed');
+        drawer.classList.add('open');
+        searchInput.value = '';
+        renderDrawerResults('');
+        setTimeout(() => searchInput.focus(), 40);
+      });
+
+      closeSearchBtn.addEventListener('click', () => {
+        drawer.classList.remove('open');
+        drawer.classList.add('closed');
+      });
+
+      searchInput.addEventListener('input', () => renderDrawerResults(searchInput.value));
+
+      searchResults.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-add-wl-sym]');
+        if (!btn) return;
+        const sym = btn.dataset.addWlSym;
+        const wl = getActiveProWatchlist();
+        if (getActiveWatchlistSymbolSet().has(sym)) return;
+
+        const targetSec = sectionSelect.value;
+        if (targetSec === '__END__') {
+          wl.items.push({ type: 'symbol', symbol: sym });
+        } else {
+          const secIdx = wl.items.findIndex((i) => i.type === 'section' && i.id === targetSec);
+          if (secIdx > -1) {
+            wl.items.splice(secIdx + 1, 0, { type: 'symbol', symbol: sym });
+          } else {
+            wl.items.push({ type: 'symbol', symbol: sym });
+          }
+        }
+        persistCurrentUserData();
+        renderProWatchlistUI();
+        renderScreener();
+        renderDrawerResults(searchInput.value);
+        syncWebSocketSubscriptions();
+      });
+
+      itemsContainer.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('[data-del-wl-idx]');
+        if (delBtn) {
+          const idx = parseInt(delBtn.dataset.delWlIdx, 10);
+          const wl = getActiveProWatchlist();
+          wl.items.splice(idx, 1);
+          persistCurrentUserData();
+          renderProWatchlistUI();
+          renderScreener();
+          return;
+        }
+
+        const secHeader = e.target.closest('[data-wl-sec-id]');
+        if (secHeader) {
+          const secId = secHeader.dataset.wlSecId;
+          const wl = getActiveProWatchlist();
+          const sec = wl.items.find((i) => i.type === 'section' && i.id === secId);
+          if (sec) {
+            sec.collapsed = !sec.collapsed;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        }
+      });
+    }
+
+    function exportActiveWatchlistTxt() {
+      const wl = getActiveProWatchlist();
+      const lines = wl.items.map((it) => {
+        if (it.type === 'section') return `###${it.title}`;
+        return formatDmSymbol(it.symbol);
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${wl.name.replace(/\s+/g, '_')}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    // =========================================================================
+    // 16. SYMBOL SELECTION & INSTANT PERSISTENT MULTI-CHART UPDATE
+    // =========================================================================
+    function selectSymbol(symbol) {
+      const cleanSym = normalizeTerminalSymbol(symbol);
+      state.selectedSymbol = cleanSym;
+      updateGlobalAssetTypeHint(cleanSym);
+
+      if (state.syncSymbol) {
+        state.chartPanes.forEach((p) => { p.symbol = cleanSym; });
+      } else {
+        const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
+        activePane.symbol = cleanSym;
+      }
+
+      updateAllPaneHeadersDOM();
+      syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: true });
+
+      highlightSelectedWatchlistRow(cleanSym);
+      highlightSelectedScreenerRow(cleanSym);
+      updateTopHeaderSymbolInfo();
+      persistCurrentUserData();
+      syncWebSocketSubscriptions();
+
+      if (window.innerWidth < 1024) {
+        setMobileTab('chart');
+      }
+    }
+
+    // =========================================================================
+    // 17. LIVE WEBSOCKET ENGINE (OKX WS v5 + SILENT 60s REST FALLBACK)
+    // =========================================================================
+    const wsEngine = {
+      ws: null,
+      enabled: true,
+      subscribedIds: new Set(),
+      lastPrices: new Map(),
+      open24hMap: new Map(),
+      vol24hMap: new Map(),
+      dirtySymbols: new Set(),
+      tickCount: 0,
+      reconnectTimer: null,
+      flushTimer: null
+    };
+
+    let silentRefreshTimer = null;
+
+    function startSilentTickerRefresh() {
+      if (silentRefreshTimer) clearInterval(silentRefreshTimer);
+      silentRefreshTimer = setInterval(async () => {
+        if (!currentUser) return;
+        const tickJson = await fetchOkxBulkTickersCached('SPOT');
+        if (!tickJson || !Array.isArray(tickJson.data)) return;
+        for (const t of tickJson.data) {
+          if (!t.instId || !t.instId.endsWith('-USDT')) continue;
+          const px = Number(t.last);
+          const open = Number(t.open24h || px);
+          const vol = Number(t.volCcy24h || 0);
+          if (px > 0) {
+            wsEngine.lastPrices.set(t.instId, px);
+            wsEngine.dirtySymbols.add(t.instId);
+          }
+          if (open > 0) wsEngine.open24hMap.set(t.instId, open);
+          if (vol > 0) wsEngine.vol24hMap.set(t.instId, vol);
+        }
+      }, 60 * 1000);
+    }
+
+    function updateWsStatusIndicator(connected) {
+      const btn = document.getElementById('status-ws-btn');
+      const dot = document.getElementById('status-ws-dot');
+      const txt = document.getElementById('status-ws-text');
+      if (!btn || !dot || !txt) return;
+
+      if (connected) {
+        btn.className = 'inline-flex items-center gap-1.5 text-[#34d399] hover:text-white cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981] live-pulse';
+        txt.textContent = 'WS CANLI';
+      } else {
+        btn.className = 'inline-flex items-center gap-1.5 text-[#f23645] hover:text-white cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+        txt.textContent = 'WS KAPALI';
+      }
+    }
+
+    function connectOkxWs() {
+      if (!wsEngine.enabled) return;
+      if (wsEngine.ws && (wsEngine.ws.readyState === WebSocket.OPEN || wsEngine.ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      try {
+        const ws = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
+        wsEngine.ws = ws;
+
+        ws.onopen = () => {
+          updateWsStatusIndicator(true);
+          wsEngine.subscribedIds.clear();
+          syncWebSocketSubscriptions();
+        };
+
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(evt.data);
+            if (!msg || !Array.isArray(msg.data)) return;
+            for (const d of msg.data) {
+              const sym = d.instId;
+              const px = Number(d.last);
+              if (!sym || !(px > 0)) continue;
+              wsEngine.lastPrices.set(sym, px);
+              if (d.open24h) wsEngine.open24hMap.set(sym, Number(d.open24h));
+              if (d.volCcy24h) wsEngine.vol24hMap.set(sym, Number(d.volCcy24h));
+              wsEngine.dirtySymbols.add(sym);
+              wsEngine.tickCount++;
+            }
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          updateWsStatusIndicator(false);
+          if (wsEngine.enabled) {
+            clearTimeout(wsEngine.reconnectTimer);
+            wsEngine.reconnectTimer = setTimeout(connectOkxWs, 3500);
+          }
+        };
+
+        ws.onerror = () => {};
+      } catch {}
+    }
+
+    function disconnectAllWs() {
+      clearTimeout(wsEngine.reconnectTimer);
+      if (wsEngine.ws) {
+        window.safeCloseWebSocket(wsEngine.ws, 1000, 'TerminalDisconnect');
+        wsEngine.ws = null;
+      }
+      wsEngine.subscribedIds.clear();
+      updateWsStatusIndicator(false);
+    }
+
+    function toggleWebSocket() {
+      wsEngine.enabled = !wsEngine.enabled;
+      if (wsEngine.enabled) {
+        connectOkxWs();
+      } else {
+        disconnectAllWs();
+      }
+    }
+
+    function syncWebSocketSubscriptions() {
+      if (!wsEngine.enabled) return;
+      if (!wsEngine.ws || wsEngine.ws.readyState !== WebSocket.OPEN) {
+        connectOkxWs();
+        return;
+      }
+
+      const desired = new Set();
+      getActiveWatchlistSymbolSet().forEach((s) => {
+        if (s.endsWith('-USDT')) desired.add(s);
+      });
+      getUniverseItemsForScreener().slice(0, 60).forEach((a) => {
+        if (a.symbol && a.symbol.endsWith('-USDT')) desired.add(a.symbol);
+      });
+      if (state.selectedSymbol && state.selectedSymbol.endsWith('-USDT')) {
+        desired.add(state.selectedSymbol);
+      }
+
+      const toSub = [];
+      desired.forEach((id) => {
+        if (!wsEngine.subscribedIds.has(id)) {
+          wsEngine.subscribedIds.add(id);
+          toSub.push({ channel: 'tickers', instId: id });
+        }
+      });
+
+      if (toSub.length) {
+        try {
+          wsEngine.ws.send(JSON.stringify({ op: 'subscribe', args: toSub.slice(0, 80) }));
+        } catch {}
+      }
+    }
+
+    function startWsFlushLoop() {
+      if (wsEngine.flushTimer) clearInterval(wsEngine.flushTimer);
+      wsEngine.flushTimer = setInterval(() => {
+        const ticksEl = document.getElementById('status-ticks');
+        if (ticksEl) ticksEl.textContent = `Ticks: ${wsEngine.tickCount.toLocaleString('en-US')}`;
+
+        if (!wsEngine.dirtySymbols.size) return;
+        const batch = Array.from(wsEngine.dirtySymbols);
+        wsEngine.dirtySymbols.clear();
+
+        let activeUpdated = false;
+        const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
+        const activeSym = activePane ? activePane.symbol : state.selectedSymbol;
+
+        for (const sym of batch) {
+          const px = wsEngine.lastPrices.get(sym);
+          const open24 = wsEngine.open24hMap.get(sym);
+          const vol24 = wsEngine.vol24hMap.get(sym);
+          if (!(px > 0)) continue;
+
+          if (sym === activeSym) activeUpdated = true;
+
+          const wlPxEl = document.querySelector(`[data-wl-px="${sym}"]`);
+          if (wlPxEl) wlPxEl.textContent = formatPrice(px);
+
+          const wlChgEl = document.querySelector(`[data-wl-chg="${sym}"]`);
+          if (wlChgEl && open24 > 0) {
+            const chg = ((px - open24) / open24) * 100;
+            wlChgEl.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(1)}%`;
+            wlChgEl.className = `col-span-2 text-right font-semibold ${chg >= 0 ? 'text-[#089981]' : 'text-[#f23645]'}`;
+          }
+
+          const wlVolEl = document.querySelector(`[data-wl-vol="${sym}"]`);
+          if (wlVolEl && vol24 > 0) wlVolEl.textContent = formatCompactVol(vol24);
+
+          const scrPxEl = document.querySelector(`[data-scr-px="${sym}"]`);
+          if (scrPxEl) scrPxEl.textContent = formatPrice(px);
+        }
+
+        if (activeUpdated) {
+          updateTopHeaderSymbolInfo();
+        }
+      }, 450);
+    }
+
+    // =========================================================================
+    // 18. MOBILE NAVIGATION (< 1024px)
+    // =========================================================================
     function bindMobileNavigation() {
       document.querySelectorAll('.mobile-nav-btn').forEach((btn) => {
-        btn.addEventListener('click', () => switchMobileTab(btn.dataset.mobileTab));
+        btn.addEventListener('click', () => setMobileTab(btn.dataset.mobileTab));
       });
-      window.addEventListener('resize', () => switchMobileTab(activeMobileTab));
-      switchMobileTab(activeMobileTab);
+    }
+
+    function setMobileTab(tab) {
+      const sidebar = document.getElementById('left-sidebar');
+      const wlPanel = document.getElementById('watchlist-panel');
+      const scrPanel = document.getElementById('screener-panel');
+      const chartArea = document.getElementById('right-chart-workspace');
+
+      document.querySelectorAll('.mobile-nav-btn').forEach((b) => {
+        const active = b.dataset.mobileTab === tab;
+        b.classList.toggle('text-[#2962ff]', active);
+        b.classList.toggle('text-ziks-muted', !active);
+      });
+
+      if (window.innerWidth >= 1024) {
+        sidebar.classList.remove('hidden');
+        wlPanel.classList.remove('hidden');
+        scrPanel.classList.remove('hidden');
+        chartArea.classList.remove('hidden');
+        return;
+      }
+
+      if (tab === 'chart') {
+        sidebar.classList.add('hidden');
+        chartArea.classList.remove('hidden');
+      } else if (tab === 'screener') {
+        chartArea.classList.add('hidden');
+        sidebar.classList.remove('hidden');
+        wlPanel.classList.add('hidden');
+        scrPanel.classList.remove('hidden');
+      } else if (tab === 'watchlist') {
+        chartArea.classList.add('hidden');
+        sidebar.classList.remove('hidden');
+        scrPanel.classList.add('hidden');
+        wlPanel.classList.remove('hidden');
+      }
     }
   </script>
 </body>

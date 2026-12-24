@@ -218,7 +218,7 @@ app.get('/api/okx/candles', async (req, res) => {
   const limit = Math.min(300, Math.max(10, parseInt(String(req.query.limit || '150'), 10) || 150));
   const cacheKey = `candles_${instId}_${bar}_${limit}`;
   const cached = okxMemoryCache.get(cacheKey);
-  
+
   if (cached && Date.now() - cached.ts < OKX_CANDLES_TTL_MS) {
     res.setHeader('X-Cache', 'HIT');
     return res.json(cached.data);
@@ -380,9 +380,11 @@ const STANDARD_OKX_X_COINS = new Set([
 ]);
 
 function normalizeDmChartSymbol(rawSymbol) {
-  const sym = String(rawSymbol || '').trim().toUpperCase();
-  // OKX: önekini ve ortadaki tireyi opsiyonel olarak eşleştir (örn: XCYPH-USDT, OKX:XMINIMAX-USDT)
-  const match = sym.match(/^(?:OKX:)?(X[A-Z0-9]{2,})-?(USDT|USDC)(\.P)?$/);
+  const sym = String(rawSymbol || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!sym) return '';
+
+  // Hem OKX:XCYPHUSDT hem de XCYPH-USDT / OKX:XCYPH-USDT formatlarını yakalayıp XCYPHUSDT yapar
+  const match = sym.match(/^(?:OKX:)?(X[A-Z0-9]{2,})[-/]?(USDT|USDC)(?:-(?:SWAP|PERP))?(\.P)?$/);
   if (match) {
     const fullBase = match[1]; // örn: XCYPH, XMINIMAX, XRP
     const quote = match[2];
@@ -391,7 +393,9 @@ function normalizeDmChartSymbol(rawSymbol) {
       return `${fullBase}${quote}${suffix}`; // XCYPHUSDT formatına çevir
     }
   }
-  return sym;
+
+  // Standart paritelerdeki tireyi temizle (örn: OKX:XRP-USDT -> OKX:XRPUSDT, XRP-USDT -> XRPUSDT)
+  return sym.replace(/^((?:OKX:)?[A-Z0-9]{2,})-(USDT|USDC)(\.P)?$/, '$1$2$3');
 }
 
 // =============================================================================
@@ -415,12 +419,31 @@ html, body, #root, #app {
   };
 
   function normalizeDmSymbol(raw) {
-    var s = String(raw || '').trim().toUpperCase();
-    var m = s.match(/^(?:OKX:)?(X[A-Z0-9]{2,})-?(USDT|USDC)(\\.P)?$/);
+    var s = String(raw || '').trim().toUpperCase().replace(/\\s+/g, '');
+    if (!s) return '';
+    // Hem OKX:XCYPHUSDT hem de XCYPH-USDT / OKX:XCYPH-USDT formatlarını XCYPHUSDT yapar
+    var m = s.match(/^(?:OKX:)?(X[A-Z0-9]{2,})[-\\/]?(USDT|USDC)(?:-(?:SWAP|PERP))?(\\.P)?$/);
     if (m && !STANDARD_X_COINS[m[1]]) {
       return m[1] + m[2] + (m[3] || '');
     }
-    return s;
+    return s.replace(/^((?:OKX:)?[A-Z0-9]{2,})-(USDT|USDC)(\\.P)?$/, '$1$2$3');
+  }
+
+  // İstemci tarafında da /alert-relay/state gibi 401 dönen isteklerin yerel çizim/oturum state'ini bozmasını engelle
+  if (typeof window.fetch === 'function') {
+    var origFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+      return origFetch(input, init).then(function (resp) {
+        if (resp && resp.status === 401 && /\\/alert-relay\\/|\\/state(?:\\?|$)/i.test(reqUrl)) {
+          return new Response(
+            JSON.stringify({ ok: true, preserved: true, code: '0', status: 'ok', state: {}, alerts: [], drawings: [], data: {} }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return resp;
+      });
+    };
   }
 
   try {
@@ -432,6 +455,87 @@ html, body, #root, #app {
   var currentSym = normalizeDmSymbol(new URLSearchParams(window.location.search).get('symbol') || 'OKX:BTCUSDT');
   var currentRes = new URLSearchParams(window.location.search).get('interval') || '15';
   var symbolRetryTimer = null;
+  var resultPollTimer = null;
+
+  // Gerçek fare tıklaması zinciri (Pointer + Mouse + Click) tetikleyici
+  function triggerRealMouseClick(el) {
+    if (!el) return false;
+    var rect = el.getBoundingClientRect();
+    var clientX = rect.left + Math.min(24, Math.max(4, rect.width / 2));
+    var clientY = rect.top + Math.max(4, rect.height / 2);
+    var eventInit = {
+      bubbles: true,
+      cancelable: true,
+      view: window,
+      button: 0,
+      buttons: 1,
+      clientX: clientX,
+      clientY: clientY
+    };
+
+    try {
+      if (typeof window.PointerEvent === 'function') {
+        el.dispatchEvent(new PointerEvent('pointerdown', eventInit));
+      }
+      el.dispatchEvent(new MouseEvent('mousedown', eventInit));
+      if (typeof window.PointerEvent === 'function') {
+        el.dispatchEvent(new PointerEvent('pointerup', eventInit));
+      }
+      el.dispatchEvent(new MouseEvent('mouseup', eventInit));
+      el.dispatchEvent(new MouseEvent('click', eventInit));
+      if (typeof el.click === 'function') {
+        el.click();
+      }
+    } catch (e) {
+      try { el.click(); } catch (err) {}
+    }
+    return true;
+  }
+
+  // Açılan sonuç listesindeki eşleşen satırı DOM'da bul
+  function findMatchingResultRow(searchInput, symBtn, targetTicker) {
+    var cleanTarget = targetTicker.replace(/[\\s\\-_\\/]+/g, '');
+    if (!cleanTarget) return null;
+
+    var container = (searchInput && searchInput.closest('[role="dialog"], .modal, [class*="modal"], [class*="dialog"], [class*="popup"], [class*="popover"], [class*="search"]')) || document.body;
+    var candidates = Array.from(container.querySelectorAll(
+      '[role="option"], [role="row"], [data-role="list-item"], .tv-symbol-search-dialog__results .item, .tv-screener-dialog__results .item, .search-results .item, li, tr, button, a, div'
+    ));
+
+    var bestEl = null;
+    var bestScore = -Infinity;
+
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!el || el === searchInput || el === symBtn || el.contains(searchInput)) continue;
+
+      var rect = el.getBoundingClientRect();
+      if (rect.width < 110 || rect.height < 22 || rect.height > 96 || rect.top < 0 || rect.bottom > window.innerHeight) {
+        continue;
+      }
+
+      var rawText = (el.textContent || '').replace(/\\s+/g, ' ').trim().toUpperCase();
+      if (!rawText || rawText.length > 160) continue;
+
+      var compactText = rawText.replace(/[\\s\\-_\\/]+/g, '');
+      if (!compactText.includes(cleanTarget)) continue;
+
+      var score = 100;
+      if (rawText.includes('OKX')) score += 45;
+      if (rawText.includes('SPOT')) score += 25;
+      if (rawText.includes('KRIPTO') || rawText.includes('CRYPTO')) score += 15;
+      if (compactText.indexOf(cleanTarget) === 0) score += 30;
+      // En içteki satır elementini (wrapper yerine) seçmek için alan ağırlığı
+      score -= (rect.width * rect.height) / 10000;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestEl = el;
+      }
+    }
+
+    return bestEl;
+  }
 
   function applySymbolToDmUi(sym, attempt) {
     var targetTicker = normalizeDmSymbol(sym);
@@ -441,6 +545,10 @@ html, body, #root, #app {
     if (symbolRetryTimer) {
       clearTimeout(symbolRetryTimer);
       symbolRetryTimer = null;
+    }
+    if (resultPollTimer) {
+      clearTimeout(resultPollTimer);
+      resultPollTimer = null;
     }
 
     var buttons = Array.from(document.querySelectorAll('button'));
@@ -470,31 +578,34 @@ html, body, #root, #app {
       });
       if (!searchInput) return;
 
+      searchInput.focus();
       var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       nativeSetter.call(searchInput, targetTicker);
       searchInput.dispatchEvent(new Event('input', { bubbles: true }));
       searchInput.dispatchEvent(new Event('change', { bubbles: true }));
 
-      setTimeout(function () {
-        // Dropdown'daki ilk eşleşen sonucu bul ve tıkla (Beyaz ekran sorununu önler)
-        var results = document.querySelectorAll('.tv-symbol-search-dialog__results .item, .tv-screener-dialog__results .item, [role="option"], .search-results .item');
-        var clicked = false;
-        var cleanTarget = targetTicker.replace(/\\s+/g, '');
-        for (var i = 0; i < results.length; i++) {
-          var txt = (results[i].textContent || '').replace(/\\s+/g, '').toUpperCase();
-          if (txt.includes(cleanTarget)) {
-            results[i].click();
-            clicked = true;
-            break;
-          }
+      var pollAttempt = 0;
+      var maxPollAttempts = 8;
+
+      function pollAndSelectResult() {
+        var matchedRow = findMatchingResultRow(searchInput, symBtn, targetTicker);
+        if (matchedRow) {
+          triggerRealMouseClick(matchedRow);
+          return;
         }
-        
-        // Eğer dropdown sonucu bulunamazsa fallback olarak Enter tuşu gönder
-        if (!clicked) {
-          searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-          searchInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+
+        pollAttempt++;
+        if (pollAttempt < maxPollAttempts) {
+          resultPollTimer = setTimeout(pollAndSelectResult, 160);
+        } else {
+          // Son çare fallback olarak Enter tuşu gönder
+          searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          searchInput.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          searchInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
         }
-      }, 400);
+      }
+
+      resultPollTimer = setTimeout(pollAndSelectResult, 220);
     }, 90);
 
     return true;
@@ -614,17 +725,39 @@ async function handleDmChartsProxy(req, res) {
     const upstreamRes = await fetch(upstreamUrl, fetchOptions);
     clearTimeout(timeout);
 
-    // 401 Yönetimi: /alert-relay/state gibi isteklerde oturum/çizim sıfırlamasını önle
-    if (upstreamRes.status === 401 && (req.path.includes('/alert-relay/') || req.path.includes('/state'))) {
-      res.setHeader('Content-Type', 'application/json');
-      return res.status(200).send(JSON.stringify({ code: '0', data: null, msg: 'Preserved' }));
+    // 401/403 Yönetimi: /alert-relay/state, oturum veya çizim state isteklerinde 401 dönse bile
+    // terminal oturumunun veya yerel çizim state'inin sıfırlanmasını önle
+    const isProtectedStateRoute =
+      req.path.includes('/alert-relay') ||
+      req.path.includes('/state') ||
+      req.path.includes('/drawing') ||
+      req.path.includes('/layout') ||
+      req.path.includes('/session') ||
+      req.path.includes('/sync');
+
+    if ((upstreamRes.status === 401 || upstreamRes.status === 403) && isProtectedStateRoute) {
+      res.removeHeader('X-Frame-Options');
+      res.removeHeader('Content-Security-Policy');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(JSON.stringify({
+        ok: true,
+        preserved: true,
+        code: '0',
+        status: 'ok',
+        state: {},
+        alerts: [],
+        drawings: [],
+        data: {},
+        msg: 'Preserved'
+      }));
     }
 
     const contentType = upstreamRes.headers.get('content-type') || '';
 
-    // Çerez yanıtlarını güvenli hale getir (Domain/Secure bayraklarını temizle ki proxy domaininde saklansın)
+    // Çerez yanıtlarını güvenli hale getir (Domain/Secure bayraklarını ve oturum silici Max-Age=0 direktiflerini temizle)
     const setCookie = upstreamRes.headers.get('set-cookie');
-    if (setCookie) {
+    if (setCookie && !/max-age=0|expires=thu,\s*01\s*jan\s*1970/i.test(setCookie)) {
       const safeCookie = setCookie.replace(/Domain=[^;]+;?/gi, '').replace(/Secure;/gi, '').replace(/Secure$/gi, '');
       res.setHeader('Set-Cookie', safeCookie);
     }
@@ -697,7 +830,7 @@ server.on('upgrade', (req, clientSocket, head) => {
       forwardLines.push('Host: dmcharts.com');
       forwardLines.push('Origin: https://dmcharts.com');
       forwardLines.push('', '');
-      
+
       upstreamSocket.write(forwardLines.join('\r\n'));
       if (head && head.length > 0) {
         upstreamSocket.write(head);
