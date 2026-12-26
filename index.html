@@ -1411,6 +1411,7 @@
     // 2. MARKET CATALOGS, HIGHEST-VOLUME EXCHANGE ROUTER & STATE
     // =========================================================================
     const CFD_CATALOG = [
+      // Majors (7)
       { symbol: 'EURUSD', cat: 'FX', tv: 'OANDA:EURUSD', name: 'Euro / US Dollar' },
       { symbol: 'GBPUSD', cat: 'FX', tv: 'OANDA:GBPUSD', name: 'British Pound / US Dollar' },
       { symbol: 'USDJPY', cat: 'FX', tv: 'OANDA:USDJPY', name: 'US Dollar / Japanese Yen' },
@@ -1418,17 +1419,73 @@
       { symbol: 'AUDUSD', cat: 'FX', tv: 'OANDA:AUDUSD', name: 'Australian Dollar / US Dollar' },
       { symbol: 'NZDUSD', cat: 'FX', tv: 'OANDA:NZDUSD', name: 'New Zealand Dollar / US Dollar' },
       { symbol: 'USDCHF', cat: 'FX', tv: 'OANDA:USDCHF', name: 'US Dollar / Swiss Franc' },
-      { symbol: 'USDTRY', cat: 'FX', tv: 'OANDA:USDTRY', name: 'US Dollar / Turkish Lira' },
+      // EUR Crosses (9)
+      { symbol: 'EURGBP', cat: 'FX', tv: 'OANDA:EURGBP', name: 'Euro / British Pound' },
       { symbol: 'EURJPY', cat: 'FX', tv: 'OANDA:EURJPY', name: 'Euro / Japanese Yen' },
+      { symbol: 'EURCHF', cat: 'FX', tv: 'OANDA:EURCHF', name: 'Euro / Swiss Franc' },
+      { symbol: 'EURAUD', cat: 'FX', tv: 'OANDA:EURAUD', name: 'Euro / Australian Dollar' },
+      { symbol: 'EURCAD', cat: 'FX', tv: 'OANDA:EURCAD', name: 'Euro / Canadian Dollar' },
+      { symbol: 'EURNZD', cat: 'FX', tv: 'OANDA:EURNZD', name: 'Euro / New Zealand Dollar' },
+      { symbol: 'EURTRY', cat: 'FX', tv: 'OANDA:EURTRY', name: 'Euro / Turkish Lira' },
+      { symbol: 'EURSEK', cat: 'FX', tv: 'OANDA:EURSEK', name: 'Euro / Swedish Krona' },
+      { symbol: 'EURNOK', cat: 'FX', tv: 'OANDA:EURNOK', name: 'Euro / Norwegian Krone' },
+      // GBP Crosses (6)
       { symbol: 'GBPJPY', cat: 'FX', tv: 'OANDA:GBPJPY', name: 'British Pound / Japanese Yen' },
+      { symbol: 'GBPCHF', cat: 'FX', tv: 'OANDA:GBPCHF', name: 'British Pound / Swiss Franc' },
+      { symbol: 'GBPAUD', cat: 'FX', tv: 'OANDA:GBPAUD', name: 'British Pound / Australian Dollar' },
+      { symbol: 'GBPCAD', cat: 'FX', tv: 'OANDA:GBPCAD', name: 'British Pound / Canadian Dollar' },
+      { symbol: 'GBPNZD', cat: 'FX', tv: 'OANDA:GBPNZD', name: 'British Pound / New Zealand Dollar' },
+      { symbol: 'GBPTRY', cat: 'FX', tv: 'OANDA:GBPTRY', name: 'British Pound / Turkish Lira' },
+      // AUD / NZD / CAD / CHF Crosses (10)
+      { symbol: 'AUDJPY', cat: 'FX', tv: 'OANDA:AUDJPY', name: 'Australian Dollar / Japanese Yen' },
+      { symbol: 'AUDCAD', cat: 'FX', tv: 'OANDA:AUDCAD', name: 'Australian Dollar / Canadian Dollar' },
+      { symbol: 'AUDCHF', cat: 'FX', tv: 'OANDA:AUDCHF', name: 'Australian Dollar / Swiss Franc' },
+      { symbol: 'AUDNZD', cat: 'FX', tv: 'OANDA:AUDNZD', name: 'Australian Dollar / New Zealand Dollar' },
+      { symbol: 'NZDJPY', cat: 'FX', tv: 'OANDA:NZDJPY', name: 'New Zealand Dollar / Japanese Yen' },
+      { symbol: 'NZDCAD', cat: 'FX', tv: 'OANDA:NZDCAD', name: 'New Zealand Dollar / Canadian Dollar' },
+      { symbol: 'NZDCHF', cat: 'FX', tv: 'OANDA:NZDCHF', name: 'New Zealand Dollar / Swiss Franc' },
+      { symbol: 'CADJPY', cat: 'FX', tv: 'OANDA:CADJPY', name: 'Canadian Dollar / Japanese Yen' },
+      { symbol: 'CADCHF', cat: 'FX', tv: 'OANDA:CADCHF', name: 'Canadian Dollar / Swiss Franc' },
+      { symbol: 'CHFJPY', cat: 'FX', tv: 'OANDA:CHFJPY', name: 'Swiss Franc / Japanese Yen' },
+      // Exotics & Emerging FX (15)
+      { symbol: 'USDTRY', cat: 'FX', tv: 'OANDA:USDTRY', name: 'US Dollar / Turkish Lira' },
+      { symbol: 'USDMXN', cat: 'FX', tv: 'OANDA:USDMXN', name: 'US Dollar / Mexican Peso' },
+      { symbol: 'USDZAR', cat: 'FX', tv: 'OANDA:USDZAR', name: 'US Dollar / South African Rand' },
+      { symbol: 'USDBRL', cat: 'FX', tv: 'OANDA:USDBRL', name: 'US Dollar / Brazilian Real' },
+      { symbol: 'USDSEK', cat: 'FX', tv: 'OANDA:USDSEK', name: 'US Dollar / Swedish Krona' },
+      { symbol: 'USDNOK', cat: 'FX', tv: 'OANDA:USDNOK', name: 'US Dollar / Norwegian Krone' },
+      { symbol: 'USDDKK', cat: 'FX', tv: 'OANDA:USDDKK', name: 'US Dollar / Danish Krone' },
+      { symbol: 'USDSGD', cat: 'FX', tv: 'OANDA:USDSGD', name: 'US Dollar / Singapore Dollar' },
+      { symbol: 'USDHKD', cat: 'FX', tv: 'OANDA:USDHKD', name: 'US Dollar / Hong Kong Dollar' },
+      { symbol: 'USDCNH', cat: 'FX', tv: 'OANDA:USDCNH', name: 'US Dollar / Offshore Yuan' },
+      { symbol: 'USDPLN', cat: 'FX', tv: 'OANDA:USDPLN', name: 'US Dollar / Polish Zloty' },
+      { symbol: 'USDHUF', cat: 'FX', tv: 'OANDA:USDHUF', name: 'US Dollar / Hungarian Forint' },
+      { symbol: 'USDCZK', cat: 'FX', tv: 'OANDA:USDCZK', name: 'US Dollar / Czech Koruna' },
+      { symbol: 'USDINR', cat: 'FX', tv: 'OANDA:USDINR', name: 'US Dollar / Indian Rupee' },
+      { symbol: 'USDKRW', cat: 'FX', tv: 'OANDA:USDKRW', name: 'US Dollar / South Korean Won' },
+      // Global Indices (12)
       { symbol: 'US500', cat: 'INDICES', tv: 'FOREXCOM:SPX500', name: 'S&P 500 Index CFD' },
       { symbol: 'US100', cat: 'INDICES', tv: 'FOREXCOM:NSXUSD', name: 'Nasdaq 100 Index CFD' },
       { symbol: 'US30', cat: 'INDICES', tv: 'FOREXCOM:DJI', name: 'Dow Jones 30 Index CFD' },
+      { symbol: 'US2000', cat: 'INDICES', tv: 'FOREXCOM:US2000', name: 'Russell 2000 Index CFD' },
       { symbol: 'GER40', cat: 'INDICES', tv: 'FOREXCOM:GRXEUR', name: 'DAX 40 Germany Index' },
+      { symbol: 'UK100', cat: 'INDICES', tv: 'FOREXCOM:UK100', name: 'FTSE 100 UK Index' },
+      { symbol: 'FRA40', cat: 'INDICES', tv: 'FOREXCOM:FR40EUR', name: 'CAC 40 France Index' },
+      { symbol: 'EU50', cat: 'INDICES', tv: 'FOREXCOM:EU50EUR', name: 'Euro Stoxx 50 Index' },
+      { symbol: 'JP225', cat: 'INDICES', tv: 'FOREXCOM:JP225', name: 'Nikkei 225 Japan Index' },
+      { symbol: 'HK50', cat: 'INDICES', tv: 'FOREXCOM:HK50', name: 'Hang Seng 50 Index' },
+      { symbol: 'AUS200', cat: 'INDICES', tv: 'FOREXCOM:AU200', name: 'ASX 200 Australia Index' },
       { symbol: 'DXY', cat: 'INDICES', tv: 'TVC:DXY', name: 'US Dollar Index' },
+      // Metals & Energies (8)
       { symbol: 'XAUUSD', cat: 'METALS & OIL', tv: 'OANDA:XAUUSD', name: 'Gold Spot / USD' },
       { symbol: 'XAGUSD', cat: 'METALS & OIL', tv: 'OANDA:XAGUSD', name: 'Silver Spot / USD' },
+      { symbol: 'XPTUSD', cat: 'METALS & OIL', tv: 'OANDA:XPTUSD', name: 'Platinum Spot / USD' },
+      { symbol: 'XPDUSD', cat: 'METALS & OIL', tv: 'OANDA:XPDUSD', name: 'Palladium Spot / USD' },
       { symbol: 'USOIL', cat: 'METALS & OIL', tv: 'TVC:USOIL', name: 'WTI Crude Oil' },
+      { symbol: 'UKOIL', cat: 'METALS & OIL', tv: 'TVC:UKOIL', name: 'Brent Crude Oil' },
+      { symbol: 'NATGAS', cat: 'METALS & OIL', tv: 'OANDA:NATGASUSD', name: 'Natural Gas' },
+      { symbol: 'COPPER', cat: 'METALS & OIL', tv: 'OANDA:XCUUSD', name: 'High Grade Copper' },
+      // Crypto CFDs (2)
       { symbol: 'BTCUSD', cat: 'CRYPTO CFD', tv: 'BINANCE:BTCUSDT', name: 'Bitcoin / USD' },
       { symbol: 'ETHUSD', cat: 'CRYPTO CFD', tv: 'BINANCE:ETHUSDT', name: 'Ethereum / USD' }
     ];
@@ -1442,19 +1499,28 @@
       'DOT', 'TON', 'TRX', 'BNB', 'LTC', 'BCH', 'NEAR', 'APT', 'ARB', 'OP',
       'INJ', 'TIA', 'SEI', 'FET', 'RNDR', 'WIF', 'BONK', 'SHIB', 'UNI', 'AAVE',
       'ATOM', 'FIL', 'HBAR', 'ICP', 'VET', 'ALGO', 'FTM', 'GALA', 'SAND', 'MANA',
-      'AXS', 'EOS', 'XLM', 'XMR', 'ETC', 'RENDER', 'TAO', 'JUP', 'PYTH', 'WLD'
+      'AXS', 'EOS', 'XLM', 'XMR', 'ETC', 'RENDER', 'TAO', 'JUP', 'PYTH', 'WLD',
+      'XTZ', 'XAUT', 'XEC', 'XCH', 'XDC', 'XNO', 'XVS', 'XAI', 'XION', 'XTER', 'XPL', 'XETA', 'XPR', 'XEN', 'XCN', 'XVG'
     ]);
 
     const US_STOCKS_CATALOG = [
       'NVDA', 'AAPL', 'TSLA', 'META', 'AMZN', 'MSFT', 'GOOGL', 'AMD', 'ANET', 'AVGO',
-      'PLTR', 'COIN', 'MSTR', 'NFLX', 'SMCI', 'ARM', 'MU', 'QCOM', 'ORCL', 'CRM'
+      'PLTR', 'COIN', 'MSTR', 'NFLX', 'SMCI', 'ARM', 'MU', 'QCOM', 'ORCL', 'CRM',
+      'INTC', 'HOOD', 'SOFI', 'UBER', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'DIS',
+      'ASML', 'TSM', 'AMAT', 'LRCX', 'KLAC', 'MRVL', 'ON', 'ADI', 'NXPI', 'MCHP',
+      'TXN', 'DELL', 'HPE', 'CSCO', 'IBM', 'ACN', 'SNDK', 'WDC', 'STX', 'CIEN',
+      'ADBE', 'NOW', 'INTU', 'PANW', 'CRWD', 'ZS', 'FTNT', 'NET', 'DDOG', 'MDB',
+      'TEAM', 'WDAY', 'OKTA', 'GTLB', 'APP', 'TTWO', 'RBLX', 'SPOT', 'ROKU', 'DASH',
+      'ASTS', 'RKLB', 'LUNR', 'IONQ', 'OKLO', 'SMR', 'VST', 'CEG', 'GEV', 'RIVN',
+      'LCID', 'CVNA', 'HIMS', 'CELH', 'DKNG', 'ABNB', 'BKNG', 'AFRM', 'UPST', 'XYZ',
+      'JPM', 'GS', 'BAC', 'MS', 'C', 'WFC', 'BLK', 'SCHW', 'AXP', 'V', 'MA', 'BRK-B',
+      'LLY', 'NVO', 'UNH', 'JNJ', 'PFE', 'MRK', 'ABBV', 'TMO', 'ISRG', 'AMGN', 'GILD',
+      'XOM', 'CVX', 'COP', 'SLB', 'OXY', 'BA', 'CAT', 'GE', 'HON', 'LMT', 'RTX', 'DE',
+      'HD', 'LOW', 'MCD', 'SBUX', 'NKE', 'COST', 'WMT', 'PG', 'KO', 'PEP', 'T', 'VZ',
+      'SPY', 'QQQ', 'IWM', 'DIA', 'GLD', 'SLV', 'TLT', 'SMH', 'XLE', 'XLF', 'XLK'
     ];
 
-    const US_STOCK_SET = new Set([
-      ...US_STOCKS_CATALOG,
-      'SPY', 'QQQ', 'IWM', 'GLD', 'SLV', 'UBER', 'CRWD', 'PANW', 'JPM', 'GS', 'LLY', 'XOM', 'BA',
-      'INTC', 'HOOD', 'SOFI', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'DIS', 'V', 'MA', 'COST', 'WMT', 'UNH'
-    ]);
+    const US_STOCK_SET = new Set(US_STOCKS_CATALOG);
 
     const OKX_EQUITY_PERP_SET = new Set([
       'NVDA', 'AAPL', 'TSLA', 'META', 'AMZN', 'MSFT', 'GOOGL', 'AMD', 'AVGO',
@@ -1462,80 +1528,23 @@
       'INTC', 'HOOD', 'SOFI', 'UBER', 'SNOW', 'BABA', 'NIO', 'SHOP', 'PYPL', 'SPY', 'QQQ', 'IWM'
     ]);
 
-    const NYSE_STOCK_SET = new Set(['ORCL', 'CRM', 'UBER', 'JPM', 'GS', 'LLY', 'XOM', 'BA', 'V', 'MA', 'WMT', 'UNH', 'DIS', 'BABA', 'NIO', 'SHOP']);
-    const AMEX_ETF_SET = new Set(['SPY', 'QQQ', 'IWM', 'GLD', 'SLV']);
-
-    const TOKENIZED_CATALOG = {
-      XNVDA: 'OKX:XNVDAUSDT', XMETA: 'OKX:XMETAUSDT', XAAPL: 'OKX:XAAPLUSDT', XTSLA: 'OKX:XTSLAUSDT',
-      XMSFT: 'OKX:XMSFTUSDT', XAMZN: 'OKX:XAMZNUSDT', XGOOGL: 'OKX:XGOOGLUSDT', XAMD: 'OKX:XAMDUSDT',
-      XPLTR: 'OKX:XPLTRUSDT', XCOIN: 'OKX:XCOINUSDT', XMSTR: 'OKX:XMSTRUSDT', XQQQ: 'OKX:XQQQUSDT',
-      XSPY: 'OKX:XSPYUSDT', XNFLX: 'OKX:XNFLXUSDT', XAVGO: 'OKX:XAVGOUSDT', XHOOD: 'OKX:XHOODUSDT',
-      XSOFI: 'OKX:XSOFIUSDT', XUBER: 'OKX:XUBERUSDT', XMU: 'OKX:XMUUSDT', XNVO: 'OKX:XNVOUSDT',
-      XOSCR: 'OKX:XOSCRUSDT', XCVNA: 'OKX:XCVNAUSDT', XCYPH: 'OKX:XCYPHUSDT'
-    };
-
-    const XSTOCK_TICKERS = new Set(['AAPL', 'AAOI', 'ABBV', 'ACN', 'ADBE', 'ADI', 'AEHR', 'ALAB', 'AMZN', 'AMD', 'AMAT', 'AMC', 'AMGN', 'ANT', 'APP', 'APLD', 'ARM', 'ASTS', 'ASML', 'AVGO', 'AXTI', 'BAC', 'BB', 'BE', 'BIDU', 'BMNR', 'BOT', 'BRKB', 'BSP', 'BX', 'CBRS', 'CEG', 'CGNX', 'CIEN', 'COIN', 'COHR', 'COST', 'CRCL', 'CRWD', 'CRWV', 'CRM', 'CRDO', 'CSCO', 'CVNA', 'CYPH', 'DDOG', 'DELL', 'DKNG', 'FLNC', 'FLY', 'FLEX', 'FWDI', 'GEV', 'GE', 'GILD', 'GLW', 'GME', 'GOOGL', 'GPRO', 'GS', 'GTLB', 'HIMS', 'HOOD', 'HPE', 'HUT', 'IBM', 'IBKR', 'INTC', 'INFQ', 'IONQ', 'IREN', 'ISRG', 'JNJ', 'JPM', 'KLAC', 'KO', 'LITE', 'LLY', 'LRCX', 'LUNR', 'MARA', 'MCD', 'META', 'MINIMAX', 'MP', 'MPWR', 'MRVL', 'MRNA', 'MRK', 'MSTR', 'MSFT', 'MU', 'NBIS', 'NET', 'NFLX', 'NKE', 'NOW', 'NVDA', 'NVO', 'OKTA', 'OKLO', 'ONDS', 'ON', 'ORCL', 'OSCR', 'OUST', 'PANW', 'PDD', 'PENG', 'PEP', 'PFE', 'PLTR', 'POPMART', 'POET', 'PURR', 'PYPL', 'QCOM', 'QNT', 'RDDT', 'RDW', 'RIVN', 'RIOT', 'RKLB', 'ROK', 'SECZ', 'SHAZ', 'SHEIN', 'SHOP', 'SIMO', 'SKHY', 'SMCI', 'SNDK', 'SNOW', 'SONY', 'SOFI', 'SPCX', 'STRC', 'TER', 'TEM', 'TEAM', 'TSM', 'TSLA', 'TSEM', 'TTWO', 'TTMI', 'TWLO', 'TWST', 'TXN', 'UNH', 'USAR', 'V', 'VICR', 'VRT', 'WDC', 'WEN', 'WMT', 'XIAOMI', 'XOM', 'ZHONGJI', 'ZM']);
-
-    const OKX_ACTIVE_SWAP_SET = new Set();
-    const BEST_VENUE_BY_SYMBOL = new Map();
-
+    const NYSE_STOCK_SET = new Set([
+      'ORCL', 'CRM', 'UBER', 'JPM', 'GS', 'BAC', 'MS', 'C', 'WFC', 'BLK', 'SCHW', 'AXP', 'V', 'MA', 'BRK-B',
+      'LLY', 'NVO', 'UNH', 'JNJ', 'PFE', 'MRK', 'ABBV', 'TMO', 'XOM', 'CVX', 'COP', 'SLB', 'OXY',
+      'BA', 'CAT', 'GE', 'GEV', 'HON', 'LMT', 'RTX', 'DE', 'HD', 'LOW', 'MCD', 'NKE', 'WMT', 'PG', 'KO', 'T', 'VZ',
+      'DIS', 'BABA', 'NIO', 'SHOP', 'SNOW', 'NET', 'SPOT', 'RBLX', 'CVNA', 'HIMS', 'VST', 'IONQ', 'OKLO', 'SMR',
+      'DELL', 'HPE', 'IBM', 'ACN', 'TSM', 'CIEN', 'ANET'
+    ]);
+    const AMEX_ETF_SET = new Set(['SPY', 'QQQ', 'IWM', 'DIA', 'GLD', 'SLV', 'TLT', 'SMH', 'XLE', 'XLF', 'XLK']);
     function isTokenizedBase(base) {
       const cleanBase = String(base || '').trim().toUpperCase().replace(/-USDT$/, '').replace(/USDT$/, '');
-      if (!cleanBase) return false;
+      if (!cleanBase || cleanBase.length < 3 || cleanBase[0] !== 'X') return false;
+      if (COMMON_CRYPTO_COINS.has(cleanBase)) return false;
       if (Object.prototype.hasOwnProperty.call(TOKENIZED_CATALOG, cleanBase)) return true;
       if (state.userExtraXStocks && state.userExtraXStocks.has(cleanBase)) return true;
       if ((state.cache?.TOKEN || []).some((t) => t.base === cleanBase || t.symbol === `${cleanBase}-USDT`)) return true;
-      if (cleanBase.length < 2 || cleanBase[0] !== 'X') return false;
       const underlying = cleanBase.slice(1);
-      return XSTOCK_TICKERS.has(underlying) || US_STOCK_SET.has(underlying) || OKX_EQUITY_PERP_SET.has(underlying);
-    }
-
-    function tokenizedTvSymbol(base) {
-      const cleanBase = String(base || '').trim().toUpperCase().replace(/-USDT$/, '').replace(/USDT$/, '');
-      if (TOKENIZED_CATALOG[cleanBase]) return TOKENIZED_CATALOG[cleanBase];
-      if (OKX_ACTIVE_SWAP_SET.has(`${cleanBase}-USDT-SWAP`)) {
-        return `OKX:${cleanBase}USDT.P`;
-      }
-      return `OKX:${cleanBase}USDT`;
-    }
-
-    function resolveStockChartSymbol(ticker) {
-      const clean = String(ticker || '').trim().toUpperCase();
-      if (OKX_EQUITY_PERP_SET.has(clean)) {
-        return `OKX:${clean}USDT.P`;
-      }
-      if (AMEX_ETF_SET.has(clean)) return `AMEX:${clean}`;
-      if (NYSE_STOCK_SET.has(clean)) return `NYSE:${clean}`;
-      return `NASDAQ:${clean}`;
-    }
-
-    function normalizeTerminalSymbol(rawSym) {
-      if (!rawSym) return 'BTC-USDT';
-      let clean = String(rawSym).trim().toUpperCase();
-      if (clean.includes(':')) clean = clean.split(':')[1];
-      clean = clean.replace(/\.P$/, '').replace(/-SWAP$/, '');
-
-      if (clean.endsWith('-USDT')) {
-        return clean;
-      }
-
-      if (clean.endsWith('USDT') && !FOREX_ONLY_SET.has(clean)) {
-        const baseCandidate = clean.slice(0, -4);
-        if (baseCandidate) return `${baseCandidate}-USDT`;
-      }
-
-      if (isTokenizedBase(clean)) {
-        return `${clean}-USDT`;
-      }
-
-      if (FOREX_ONLY_SET.has(clean) || US_STOCK_SET.has(clean)) {
-        return clean;
-      }
-      if (clean === 'BTCUSD' || clean === 'BTC') return 'BTC-USDT';
-      if (clean === 'ETHUSD' || clean === 'ETH') return 'ETH-USDT';
-      if (COMMON_CRYPTO_COINS.has(clean)) return `${clean}-USDT`;
-
-      return clean;
+      return XSTOCK_TICKERS.has(underlying) || US_STOCK_SET.has(underlying) || OKX_EQUITY_PERP_SET.has(underlying) || /^[A-Z]{2,6}$/.test(underlying);
     }
 
     function sanitizeChartBridgeSymbol(rawSymbol) {
