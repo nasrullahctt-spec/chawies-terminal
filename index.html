@@ -1536,15 +1536,89 @@
       'DELL', 'HPE', 'IBM', 'ACN', 'TSM', 'CIEN', 'ANET'
     ]);
     const AMEX_ETF_SET = new Set(['SPY', 'QQQ', 'IWM', 'DIA', 'GLD', 'SLV', 'TLT', 'SMH', 'XLE', 'XLF', 'XLK']);
+
+    const XSTOCK_TICKERS = new Set([
+      'AAPL', 'AAOI', 'ABBV', 'ACN', 'ADBE', 'ADI', 'AEHR', 'ALAB', 'AMZN', 'AMD',
+      'AMAT', 'AMC', 'AMGN', 'ANT', 'APP', 'APLD', 'ARM', 'ASTS', 'ASML', 'AVGO',
+      'AXTI', 'BAC', 'BB', 'BE', 'BIDU', 'BMNR', 'BOT', 'BRKB', 'BSP', 'BX',
+      'CBRS', 'CEG', 'CGNX', 'CIEN', 'COIN', 'COHR', 'COST', 'CRCL', 'CRWD', 'CRWV',
+      'CRM', 'CRDO', 'CSCO', 'CVNA', 'CYPH', 'DDOG', 'DELL', 'DKNG', 'FLNC', 'FLY',
+      'FLEX', 'FWDI', 'GEV', 'GE', 'GILD', 'GLW', 'GME', 'GOOGL', 'GPRO', 'GS',
+      'GTLB', 'HIMS', 'HOOD', 'HPE', 'HUT', 'IBM', 'IBKR', 'INTC', 'INFQ', 'IONQ',
+      'IREN', 'ISRG', 'JNJ', 'JPM', 'KLAC', 'KO', 'LITE', 'LLY', 'LRCX', 'LUNR',
+      'MARA', 'MCD', 'META', 'MINIMAX', 'MP', 'MPWR', 'MRVL', 'MRNA', 'MRK', 'MSTR',
+      'MSFT', 'MU', 'NBIS', 'NET', 'NFLX', 'NKE', 'NOW', 'NVDA', 'NVO', 'OKTA',
+      'OKLO', 'ONDS', 'ON', 'ORCL', 'OSCR', 'OUST', 'PANW', 'PDD', 'PENG', 'PEP',
+      'PFE', 'PLTR', 'POPMART', 'POET', 'PURR', 'PYPL', 'QCOM', 'QNT', 'RDDT', 'RDW',
+      'RIVN', 'RIOT', 'RKLB', 'ROK', 'SECZ', 'SHAZ', 'SHEIN', 'SHOP', 'SIMO', 'SKHY',
+      'SMCI', 'SNDK', 'SNOW', 'SONY', 'SOFI', 'SPCX', 'STRC', 'TER', 'TEM', 'TEAM',
+      'TSM', 'TSLA', 'TSEM', 'TTWO', 'TTMI', 'TWLO', 'TWST', 'TXN', 'UNH', 'USAR',
+      'V', 'VICR', 'VRT', 'WDC', 'WEN', 'WMT', 'XIAOMI', 'XOM', 'ZHONGJI', 'ZM'
+    ]);
+
+    const TOKENIZED_CATALOG = Object.fromEntries(
+      Array.from(XSTOCK_TICKERS).map((ticker) => [`X${ticker}`, `OKX:X${ticker}USDT`])
+    );
+
+    const BEST_VENUE_BY_SYMBOL = new Map();
+
+    function tokenizedTvSymbol(base) {
+      const clean = String(base || '').trim().toUpperCase().replace(/-USDT$/, '').replace(/USDT$/, '');
+      if (TOKENIZED_CATALOG[clean]) return TOKENIZED_CATALOG[clean];
+      if (XSTOCK_TICKERS.has(clean)) return `OKX:X${clean}USDT`;
+      return `OKX:${clean}USDT`;
+    }
+
+    function resolveStockChartSymbol(sym) {
+      const clean = String(sym || '').trim().toUpperCase();
+      if (OKX_EQUITY_PERP_SET.has(clean)) return `OKX:${clean}USDT.P`;
+      if (AMEX_ETF_SET.has(clean)) return `AMEX:${clean}`;
+      if (NYSE_STOCK_SET.has(clean)) return `NYSE:${clean}`;
+      return `NASDAQ:${clean}`;
+    }
+
+    function normalizeTerminalSymbol(rawSymbol) {
+      const raw = String(rawSymbol || '').trim().toUpperCase();
+      if (!raw) return 'BTC-USDT';
+      const noEx = raw.includes(':') ? raw.split(':').pop() : raw;
+      const clean = noEx.replace(/\.P$/, '').replace(/\//g, '-');
+
+      if (clean.endsWith('-USDT')) return clean;
+      if (clean.endsWith('USDT') && !FOREX_ONLY_SET.has(clean)) {
+        return `${clean.slice(0, -4)}-USDT`;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(TOKENIZED_CATALOG, clean)) {
+        return `${clean}-USDT`;
+      }
+
+      if (CFD_CATALOG.some((c) => c.symbol === clean)) return clean;
+
+      if (US_STOCK_SET.has(clean) || XSTOCK_TICKERS.has(clean)) {
+        if (state && state.universe === 'TOKEN' && XSTOCK_TICKERS.has(clean)) {
+          return `X${clean}-USDT`;
+        }
+        return clean;
+      }
+
+      if (COMMON_CRYPTO_COINS.has(clean)) return `${clean}-USDT`;
+      if (clean.length >= 2 && clean[0] === 'X' && XSTOCK_TICKERS.has(clean.slice(1))) {
+        return `${clean}-USDT`;
+      }
+
+      return clean.includes('-') ? clean : `${clean}-USDT`;
+    }
+
     function isTokenizedBase(base) {
       const cleanBase = String(base || '').trim().toUpperCase().replace(/-USDT$/, '').replace(/USDT$/, '');
-      if (!cleanBase || cleanBase.length < 3 || cleanBase[0] !== 'X') return false;
-      if (COMMON_CRYPTO_COINS.has(cleanBase)) return false;
+      if (!cleanBase || cleanBase[0] !== 'X') return false;
       if (Object.prototype.hasOwnProperty.call(TOKENIZED_CATALOG, cleanBase)) return true;
+      if (COMMON_CRYPTO_COINS.has(cleanBase)) return false;
+      if (cleanBase.length < 3) return false;
       if (state.userExtraXStocks && state.userExtraXStocks.has(cleanBase)) return true;
       if ((state.cache?.TOKEN || []).some((t) => t.base === cleanBase || t.symbol === `${cleanBase}-USDT`)) return true;
       const underlying = cleanBase.slice(1);
-      return XSTOCK_TICKERS.has(underlying) || US_STOCK_SET.has(underlying) || OKX_EQUITY_PERP_SET.has(underlying) || /^[A-Z]{2,6}$/.test(underlying);
+      return XSTOCK_TICKERS.has(underlying) || US_STOCK_SET.has(underlying) || OKX_EQUITY_PERP_SET.has(underlying) || /^[A-Z]{2,8}$/.test(underlying);
     }
 
     function sanitizeChartBridgeSymbol(rawSymbol) {
@@ -1554,7 +1628,7 @@
       const withoutExchange = sym.includes(':') ? sym.split(':').pop() : sym;
       const noHyphens = withoutExchange.replace(/-/g, '');
 
-      const tokenMatch = noHyphens.match(/^(X[A-Z0-9]{2,})(USDT|USDC)(\.P)?$/);
+      const tokenMatch = noHyphens.match(/^(X[A-Z0-9]{1,})(USDT|USDC)(\.P)?$/);
       if (tokenMatch && isTokenizedBase(tokenMatch[1])) {
         return `${tokenMatch[1]}${tokenMatch[2]}${tokenMatch[3] || ''}`;
       }

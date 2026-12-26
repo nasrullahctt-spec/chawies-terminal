@@ -91,6 +91,29 @@ const STANDARD_OKX_X_COINS = new Set([
   'XDB', 'XDEFI', 'XAVA', 'XCUR', 'XED', 'XEND', 'XHV', 'XKI', 'XMARK', 'XMON', 'XMT'
 ]);
 
+const OKX_XSTOCK_UNDERLYINGS = new Set([
+  'AAPL', 'AAOI', 'ABBV', 'ACN', 'ADBE', 'ADI', 'AEHR', 'ALAB', 'AMZN', 'AMD',
+  'AMAT', 'AMC', 'AMGN', 'ANT', 'APP', 'APLD', 'ARM', 'ASTS', 'ASML', 'AVGO',
+  'AXTI', 'BAC', 'BB', 'BE', 'BIDU', 'BMNR', 'BOT', 'BRKB', 'BSP', 'BX',
+  'CBRS', 'CEG', 'CGNX', 'CIEN', 'COIN', 'COHR', 'COST', 'CRCL', 'CRWD', 'CRWV',
+  'CRM', 'CRDO', 'CSCO', 'CVNA', 'CYPH', 'DDOG', 'DELL', 'DKNG', 'FLNC', 'FLY',
+  'FLEX', 'FWDI', 'GEV', 'GE', 'GILD', 'GLW', 'GME', 'GOOGL', 'GPRO', 'GS',
+  'GTLB', 'HIMS', 'HOOD', 'HPE', 'HUT', 'IBM', 'IBKR', 'INTC', 'INFQ', 'IONQ',
+  'IREN', 'ISRG', 'JNJ', 'JPM', 'KLAC', 'KO', 'LITE', 'LLY', 'LRCX', 'LUNR',
+  'MARA', 'MCD', 'META', 'MINIMAX', 'MP', 'MPWR', 'MRVL', 'MRNA', 'MRK', 'MSTR',
+  'MSFT', 'MU', 'NBIS', 'NET', 'NFLX', 'NKE', 'NOW', 'NVDA', 'NVO', 'OKTA',
+  'OKLO', 'ONDS', 'ON', 'ORCL', 'OSCR', 'OUST', 'PANW', 'PDD', 'PENG', 'PEP',
+  'PFE', 'PLTR', 'POPMART', 'POET', 'PURR', 'PYPL', 'QCOM', 'QNT', 'RDDT', 'RDW',
+  'RIVN', 'RIOT', 'RKLB', 'ROK', 'SECZ', 'SHAZ', 'SHEIN', 'SHOP', 'SIMO', 'SKHY',
+  'SMCI', 'SNDK', 'SNOW', 'SONY', 'SOFI', 'SPCX', 'STRC', 'TER', 'TEM', 'TEAM',
+  'TSM', 'TSLA', 'TSEM', 'TTWO', 'TTMI', 'TWLO', 'TWST', 'TXN', 'UNH', 'USAR',
+  'V', 'VICR', 'VRT', 'WDC', 'WEN', 'WMT', 'XIAOMI', 'XOM', 'ZHONGJI', 'ZM'
+]);
+
+const OKX_XSTOCK_BASES = new Set(
+  Array.from(OKX_XSTOCK_UNDERLYINGS).map((sym) => `X${sym}`)
+);
+
 const SERVER_CFD_CATALOG = [
   // Majors (7)
   { symbol: 'EURUSD', cat: 'FX', tv: 'OANDA:EURUSD' },
@@ -196,7 +219,9 @@ const OKX_EQUITY_PERP_SET = new Set([
 
 function isServerTokenizedBase(base, binanceMap = null) {
   const clean = String(base || '').trim().toUpperCase().replace(/-USDT$/, '').replace(/USDT$/, '');
-  if (!clean || clean.length < 3 || clean[0] !== 'X') return false;
+  if (!clean || clean[0] !== 'X') return false;
+  if (OKX_XSTOCK_BASES.has(clean)) return true;
+  if (clean.length < 3) return false;
   if (STANDARD_OKX_X_COINS.has(clean)) return false;
   if (binanceMap && binanceMap.has(`${clean}USDT`)) return false;
   return true;
@@ -214,13 +239,21 @@ async function warmCryptoAndTokenizedUniverses() {
     const okxSwapRows = Array.isArray(okxSwapRes?.payload?.data) ? okxSwapRes.payload.data : [];
     const combinedPairs = new Map();
 
-    // 1. Seed from OKX SPOT (captures ALL 160+ OKX xStocks + all OKX Spot Crypto pairs)
+    // Map OKX Swap 24h USD volume so xStocks with Swap liquidity reflect full OKX volume
+    const okxSwapVolByBase = new Map();
+    for (const sw of okxSwapRows) {
+      if (!sw.instId || !sw.instId.endsWith('-USDT-SWAP')) continue;
+      const b = sw.instId.replace('-USDT-SWAP', '');
+      okxSwapVolByBase.set(b, Number(sw.volCcy24h || 0));
+    }
+
+    // 1. Seed from OKX SPOT (captures ALL 160 OKX xStocks + all OKX Spot Crypto pairs)
     for (const t of okxSpotRows) {
       if (!t.instId || !t.instId.endsWith('-USDT')) continue;
       const base = t.instId.replace('-USDT', '');
       const noHyphen = `${base}USDT`;
       const isToken = isServerTokenizedBase(base, binanceMap);
-      const okxVolUsd = Number(t.volCcy24h || 0);
+      const okxVolUsd = Math.max(Number(t.volCcy24h || 0), okxSwapVolByBase.get(base) || 0);
       const bnData = binanceMap.get(noHyphen);
       const bnVolUsd = bnData ? bnData.volCcy24h : 0;
 
