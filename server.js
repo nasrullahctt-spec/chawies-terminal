@@ -1099,17 +1099,89 @@ function projectAssetToRequestedTimeframes(asset, eMins, vMins, cMins) {
   const barsV = pickResampled(vMins);
   const barsC = pickResampled(cMins);
 
+  const resolvedE = barsE.length >= 2 ? barsE : asset.barsE;
+  const resolvedV = barsV.length >= 2 ? barsV : asset.barsV;
+  const resolvedC = barsC.length >= 2 ? barsC : asset.barsC;
+
+  const adrV21 = srvComputeAdr21Pct(resolvedV);
+  const evcProf = srvComputeEvcProfile(resolvedE, resolvedV, resolvedC, asset.price);
+
   return {
     ...asset,
-    barsE: barsE.length >= 2 ? barsE : asset.barsE,
-    barsV: barsV.length >= 2 ? barsV : asset.barsV,
-    barsC: barsC.length >= 2 ? barsC : asset.barsC
+    adrV21,
+    ...evcProf,
+    barsE: resolvedE,
+    barsV: resolvedV,
+    barsC: resolvedC
   };
 }
 
 // ============================================================================
 // 6. HTTP / EXPRESS ROUTES & STARTUP
 // ============================================================================
+const STATIC_MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.wasm': 'application/wasm'
+};
+
+function tryServeStaticAsset(reqPathname, res) {
+  let decodedPath = '/';
+  try {
+    decodedPath = decodeURIComponent(reqPathname || '/');
+  } catch {
+    return false;
+  }
+
+  const sanitized = decodedPath.replace(/\0/g, '');
+  const candidateRoots = [path.join(__dirname, 'public'), __dirname];
+
+  for (const rootDir of candidateRoots) {
+    const resolvedRoot = path.resolve(rootDir);
+    const relativeReq = sanitized.replace(/^\/+/, '');
+    const targetPath = path.resolve(resolvedRoot, relativeReq);
+
+    if (!targetPath.startsWith(resolvedRoot)) continue;
+
+    try {
+      if (fs.existsSync(targetPath)) {
+        const stat = fs.statSync(targetPath);
+        if (stat.isDirectory()) {
+          const dirIndex = path.join(targetPath, 'index.html');
+          if (fs.existsSync(dirIndex)) {
+            const html = fs.readFileSync(dirIndex, 'utf8');
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(html);
+            return true;
+          }
+        } else if (stat.isFile()) {
+          const ext = path.extname(targetPath).toLowerCase();
+          if (ext === '.js' && targetPath === path.resolve(__filename)) continue;
+          const contentType = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
+          const content = fs.readFileSync(targetPath);
+          res.writeHead(200, { 'Content-Type': contentType });
+          res.end(content);
+          return true;
+        }
+      }
+    } catch {}
+  }
+
+  return false;
+}
+
 function sendJson(res, statusCode, data) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
@@ -1241,6 +1313,10 @@ function startServer() {
           res.end(html);
           return;
         }
+      }
+
+      if (tryServeStaticAsset(parsedUrl.pathname, res)) {
+        return;
       }
 
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
