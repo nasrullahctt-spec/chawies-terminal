@@ -4,12 +4,17 @@
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
-const cors = require('cors');
 
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
-app.use(cors());
+app.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
 
 // =============================================================================
@@ -880,7 +885,7 @@ if (fs.existsSync(chartDir)) {
   app.use('/chart', express.static(chartDir));
 }
 
-app.get('/chart/*', (req, res) => {
+app.use('/chart', (req, res) => {
   const localChartIndex = path.join(__dirname, 'chart', 'index.html');
   if (fs.existsSync(localChartIndex)) {
     return res.sendFile(localChartIndex);
@@ -921,8 +926,8 @@ app.get('/', (req, res) => {
 // =============================================================================
 // 8. BOOTSTRAP SERVER & BACKGROUND WARMERS
 // =============================================================================
-app.listen(PORT, () => {
-  console.log(`[CHAWIES PRO] Terminal & Aggregator listening on http://localhost:${PORT}`);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[CHAWIES PRO] Terminal & Aggregator listening on http://0.0.0.0:${PORT}`);
   warmCryptoAndTokenizedUniverses();
   warmCfdAndStocksUniverses();
   setInterval(warmCryptoAndTokenizedUniverses, 45 * 1000);
