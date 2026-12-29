@@ -1,109 +1,10 @@
-/**
- * ============================================================================
- * CHAWIES / ZIKSFX PRO — MENTFX EVC MULTI-MARKET SCREENER BACKEND (server.js)
- * ============================================================================
- * Features:
- *  - Pre-computed <5ms Screener Snapshot Engine (/api/screener/snapshot)
- *  - Dynamic H / M / L / S Multi-Timeframe EVC (Context, Validation, Entry) Aggregation
- *  - Technical Structure Detection:
- *      * Context (C): Stage 1 Consolidation Box + Accumulation MB + 50 SMA Rising Slope
- *      * Validation (V): Sign of True Strength + Orderly 5/10/20 EMA MMB Pullback
- *      * Entry (E): Anchored Session Open/VWAP Flush & Reclaim + Tight Range Breakout
- *  - Multi-Exchange Highest-Liquidity Routing (Binance, OKX Spot/Swap, OKX xStocks, Yahoo FX/Equities)
- *  - Rate-Limited Upstream Request Queue with Automatic Retry & Resilient Fallbacks
- * ============================================================================
- */
-
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const { URL } = require('url');
-
-let express = null;
-try {
-  express = require('express');
-} catch {
-  express = null;
-}
-
-const PORT = Number(process.env.PORT || 3000);
-
-// ============================================================================
-// 1. UPSTREAM RATE-LIMITED REQUEST QUEUE
-// ============================================================================
-class UpstreamRequestQueue {
-  constructor({ concurrency = 8, minIntervalMs = 60 } = {}) {
-    this.concurrency = concurrency;
-    this.minIntervalMs = minIntervalMs;
-    this.activeCount = 0;
-    this.lastLaunchAt = 0;
-    this.queue = [];
-  }
-
-  enqueue(taskFn) {
-    return new Promise((resolve, reject) => {
-      this.queue.push({ taskFn, resolve, reject });
-      this._drain();
-    });
-  }
-
-  _drain() {
-    if (this.activeCount >= this.concurrency || this.queue.length === 0) return;
-
-    const now = Date.now();
-    const waitMs = Math.max(0, this.lastLaunchAt + this.minIntervalMs - now);
-
-    if (waitMs > 0) {
-      setTimeout(() => this._drain(), waitMs);
-      return;
-    }
-
-    const item = this.queue.shift();
-    if (!item) return;
-
-    this.activeCount++;
-    this.lastLaunchAt = Date.now();
-
-    Promise.resolve()
-      .then(() => item.taskFn())
-      .then((res) => item.resolve(res))
-      .catch((err) => item.reject(err))
-      .finally(() => {
-        this.activeCount--;
-        this._drain();
-      });
-  }
-}
-
+// ... existing code ...
 const okxQueue = new UpstreamRequestQueue({ concurrency: 8, minIntervalMs: 85 });
 const binanceQueue = new UpstreamRequestQueue({ concurrency: 12, minIntervalMs: 40 });
-const yahooQueue = new UpstreamRequestQueue({ concurrency: 6, minIntervalMs: 110 });
-
-async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 8000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, {
-      ...options,
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ChawiesTerminal/2.0',
-        Accept: 'application/json',
-        ...(options.headers || {})
-      }
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// ============================================================================
-// 2. MARKET CATALOGS & YAHOO / EXCHANGE SYMBOL MAPPERS
-// ============================================================================
+// ... existing code ...
+// =============================================================================
+// 3. STOCKS & FOREX ENDPOINT (/api/stocks) — ALPACA + YAHOO SYMBOL MAPPER
+// =============================================================================
 const YAHOO_SYMBOL_MAP = {
   // Major FX
   EURUSD: 'EURUSD=X',
@@ -180,7 +81,10 @@ const YAHOO_SYMBOL_MAP = {
   NATGAS: 'NG=F',
   COPPER: 'HG=F'
 };
-
+// ... existing code ...
+// =============================================================================
+// 4. BACKGROUND SCREENER AGGREGATOR & PRE-COMPUTED SNAPSHOT ENGINE (<5ms LOAD)
+// =============================================================================
 const STANDARD_OKX_X_COINS = new Set([
   'XRP', 'XLM', 'XMR', 'XTZ', 'XAUT', 'XEC', 'XCH', 'XDC', 'XNO', 'XVS', 'XAI', 'XION',
   'XTER', 'XPL', 'XETA', 'XPR', 'XEN', 'XCN', 'XVG', 'XEM', 'XPRT', 'XRD', 'XPLA', 'XCAD',
@@ -322,318 +226,7 @@ function isServerTokenizedBase(base, binanceMap = null) {
   if (binanceMap && binanceMap.has(`${clean}USDT`)) return false;
   return true;
 }
-
-// ============================================================================
-// 3. MENTFX EVC INDICATOR & TECHNICAL STRUCTURE COMPUTATION ENGINE
-// ============================================================================
-function srvAggregateCandles(bars, factor) {
-  if (!Array.isArray(bars) || bars.length === 0 || factor <= 1) return bars || [];
-  const out = [];
-  for (let i = 0; i < bars.length; i += factor) {
-    const chunk = bars.slice(i, i + factor);
-    if (!chunk.length) continue;
-    let high = -Infinity;
-    let low = Infinity;
-    let vol = 0;
-    let quoteVol = 0;
-    for (const c of chunk) {
-      if (c.h > high) high = c.h;
-      if (c.l < low) low = c.l;
-      vol += c.v || 0;
-      quoteVol += c.quoteVol || (c.v || 0) * (c.c || 0);
-    }
-    out.push({
-      ts: chunk[0].ts,
-      o: chunk[0].o,
-      h: high,
-      l: low,
-      c: chunk[chunk.length - 1].c,
-      v: vol,
-      quoteVol
-    });
-  }
-  return out;
-}
-
-function srvComputeAdr21Pct(bars) {
-  if (!Array.isArray(bars) || bars.length === 0) return 0.5;
-  const slice = bars.slice(-21);
-  let sum = 0;
-  let cnt = 0;
-  for (const b of slice) {
-    if (b && b.c > 0 && b.h >= b.l) {
-      sum += ((b.h - b.l) / b.c) * 100;
-      cnt++;
-    }
-  }
-  return cnt > 0 ? Math.max(0.05, Number((sum / cnt).toFixed(3))) : 0.5;
-}
-
-function srvComputeLastEma(bars, period) {
-  if (!Array.isArray(bars) || bars.length === 0) return 0;
-  const k = 2 / (period + 1);
-  let ema = bars[0].c;
-  for (let i = 1; i < bars.length; i++) {
-    ema = bars[i].c * k + ema * (1 - k);
-  }
-  return ema || 0;
-}
-
-function srvComputeSmaAtOffset(bars, period, endOffsetFromLast = 0) {
-  if (!Array.isArray(bars) || bars.length === 0) return 0;
-  const endIdx = bars.length - 1 - endOffsetFromLast;
-  if (endIdx < 0) return 0;
-  const startIdx = Math.max(0, endIdx - period + 1);
-  let sum = 0;
-  let cnt = 0;
-  for (let i = startIdx; i <= endIdx; i++) {
-    if (bars[i] && bars[i].c > 0) {
-      sum += bars[i].c;
-      cnt++;
-    }
-  }
-  return cnt > 0 ? sum / cnt : 0;
-}
-
-function srvComputeAnchoredVwap(barsE) {
-  if (!Array.isArray(barsE) || barsE.length === 0) return 0;
-  const sessionBars = barsE.slice(-24);
-  let pvSum = 0;
-  let vSum = 0;
-  for (const b of sessionBars) {
-    const typical = ((b.h || b.c) + (b.l || b.c) + b.c) / 3;
-    const vol = b.v > 0 ? b.v : 1;
-    pvSum += typical * vol;
-    vSum += vol;
-  }
-  return vSum > 0 ? pvSum / vSum : sessionBars[sessionBars.length - 1].c;
-}
-
-/**
- * Computes full MentFX EVC Technical Map:
- *  - 5, 10, 20 EMAs across E / V / C
- *  - 50 SMA & 50 SMA Rising/Falling Slope
- *  - Stage 1 Box Breakout (Accumulation MB)
- *  - MMB Pullback Quality (Sign of True Strength + tight pullback to 5/10/20 EMA)
- *  - Flush & Reclaim Entry around Anchored Open/VWAP & 20 EMA
- */
-function srvComputeEvcProfile(barsE, barsV, barsC, fallbackPrice) {
-  const p = fallbackPrice || 0;
-  const ema5V = srvComputeLastEma(barsV, 5) || p;
-  const ema10V = srvComputeLastEma(barsV, 10) || p;
-  const ema20V = srvComputeLastEma(barsV, 20) || p;
-  const ema10E = srvComputeLastEma(barsE, 10) || p;
-  const ema20E = srvComputeLastEma(barsE, 20) || p;
-  const ema10C = srvComputeLastEma(barsC, 10) || p;
-  const ema20C = srvComputeLastEma(barsC, 20) || p;
-
-  const sma50Now = srvComputeSmaAtOffset(barsV, 50, 0) || ema20V;
-  const sma50Prev = srvComputeSmaAtOffset(barsV, 50, 4) || sma50Now;
-  const sma50SlopePct = sma50Prev > 0 ? ((sma50Now - sma50Prev) / sma50Prev) * 100 : 0;
-
-  // Stage 1 Box Detection on Context (C):
-  // Prior 18 bars form a tight base while most recent 4 bars break cleanly above box high
-  let stage1Breakout = false;
-  let stage1Breakdown = false;
-  if (Array.isArray(barsC) && barsC.length >= 12) {
-    const baseSlice = barsC.slice(-18, -3);
-    if (baseSlice.length >= 6) {
-      const boxHigh = Math.max(...baseSlice.map((b) => b.h));
-      const boxLow = Math.min(...baseSlice.map((b) => b.l));
-      const boxMid = (boxHigh + boxLow) / 2;
-      const boxWidthPct = boxMid > 0 ? ((boxHigh - boxLow) / boxMid) * 100 : 99;
-      if (boxWidthPct <= 22 && p > boxHigh && p > sma50Now) {
-        stage1Breakout = true;
-      } else if (boxWidthPct <= 22 && p < boxLow && p < sma50Now) {
-        stage1Breakdown = true;
-      }
-    }
-  }
-
-  // MMB (Momentum-Based Demand/Supply) Pullback on Validation (V):
-  // Price is within ±1.2% of 5/10/20 EMA after an impulse move
-  const distTo10EmaPct = ema10V > 0 ? Math.abs((p - ema10V) / ema10V) * 100 : 99;
-  const distTo20EmaPct = ema20V > 0 ? Math.abs((p - ema20V) / ema20V) * 100 : 99;
-  const mmbPullback = (distTo10EmaPct <= 1.6 || distTo20EmaPct <= 2.2) && p > sma50Now;
-
-  // Flush & Reclaim on Entry (E) around 20 EMA / Anchored VWAP:
-  const anchoredVwap = srvComputeAnchoredVwap(barsE) || p;
-  let flushReclaim = false;
-  if (Array.isArray(barsE) && barsE.length >= 4) {
-    const recent3 = barsE.slice(-3);
-    const dippedBelow = recent3.some((b) => b.l < Math.min(ema20E, anchoredVwap));
-    const reclaimedAbove = p > ema20E && p >= anchoredVwap;
-    flushReclaim = dippedBelow && reclaimedAbove;
-  }
-
-  return {
-    emaMap: {
-      '5_V': ema5V,
-      '1H_10': ema10E,
-      '1H_20': ema20E,
-      '1D_10': ema10V,
-      '1D_20': ema20V,
-      '1W_10': ema10C,
-      '1W_20': ema20C,
-      '50_SMA': sma50Now
-    },
-    sma50: sma50Now,
-    sma50Rising: sma50SlopePct >= 0,
-    sma50SlopePct: Number(sma50SlopePct.toFixed(3)),
-    anchoredVwap,
-    evcSignals: {
-      stage1Breakout,
-      stage1Breakdown,
-      mmbPullback,
-      flushReclaim
-    }
-  };
-}
-
-// ============================================================================
-// 4. BACKGROUND SCREENER STORE & UPSTREAM DATA FETCHERS
-// ============================================================================
-const backgroundStore = {
-  CRYPTO: [],
-  TOKEN: [],
-  CFD: [],
-  STOCKS: [],
-  lastUpdated: { CRYPTO: 0, TOKEN: 0, CFD: 0, STOCKS: 0 },
-  warmingUp: { CRYPTO: true, TOKEN: true, CFD: true, STOCKS: true }
-};
-
-async function getSingleOkxTickerType(instType = 'SPOT') {
-  return okxQueue.enqueue(() =>
-    fetchJsonWithTimeout(`https://www.okx.com/api/v5/market/tickers?instType=${encodeURIComponent(instType)}`)
-  );
-}
-
-async function fetchBinance24hTickers() {
-  const rows = await binanceQueue.enqueue(() =>
-    fetchJsonWithTimeout('https://api.binance.com/api/v3/ticker/24hr')
-  );
-  const map = new Map();
-  if (Array.isArray(rows)) {
-    for (const r of rows) {
-      if (!r.symbol || !r.symbol.endsWith('USDT')) continue;
-      map.set(r.symbol, {
-        last: Number(r.lastPrice || 0),
-        open24h: Number(r.openPrice || 0),
-        high24h: Number(r.highPrice || 0),
-        low24h: Number(r.lowPrice || 0),
-        vol24h: Number(r.volume || 0),
-        volCcy24h: Number(r.quoteVolume || 0)
-      });
-    }
-  }
-  return map;
-}
-
-async function fetchBinanceKlinesAsBars(symbolNoHyphen, interval = '15m', limit = 140) {
-  const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(symbolNoHyphen)}&interval=${encodeURIComponent(interval)}&limit=${limit}`;
-  const raw = await binanceQueue.enqueue(() => fetchJsonWithTimeout(url));
-  if (!Array.isArray(raw)) return null;
-  return raw.map((k) => ({
-    ts: Number(k[0]),
-    o: Number(k[1]),
-    h: Number(k[2]),
-    l: Number(k[3]),
-    c: Number(k[4]),
-    v: Number(k[5]),
-    quoteVol: Number(k[7] || Number(k[5]) * Number(k[4]))
-  }));
-}
-
-async function fetchOkxCandlesAsBars(instId, bar = '15m', limit = 140) {
-  const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(instId)}&bar=${encodeURIComponent(bar)}&limit=${limit}`;
-  return okxQueue.enqueue(() => fetchJsonWithTimeout(url));
-}
-
-async function fetchStockOrForexBars(symbol, interval = '15m') {
-  const yahooSym = YAHOO_SYMBOL_MAP[symbol] || symbol;
-  const range = interval === '1d' ? '6mo' : '10d';
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=${encodeURIComponent(interval)}&range=${range}`;
-  const data = await yahooQueue.enqueue(() => fetchJsonWithTimeout(url));
-  const result = data?.chart?.result?.[0];
-  if (!result || !Array.isArray(result.timestamp)) {
-    return { bars: [] };
-  }
-  const quote = result.indicators?.quote?.[0] || {};
-  const bars = [];
-  for (let i = 0; i < result.timestamp.length; i++) {
-    const c = quote.close?.[i];
-    if (c === null || c === undefined || isNaN(c)) continue;
-    bars.push({
-      time: Number(result.timestamp[i]) * 1000,
-      open: Number(quote.open?.[i] ?? c),
-      high: Number(quote.high?.[i] ?? c),
-      low: Number(quote.low?.[i] ?? c),
-      close: Number(c),
-      volume: Number(quote.volume?.[i] ?? 0)
-    });
-  }
-  return { bars };
-}
-
-function buildPreliminaryServerAsset(pair, isTokenUniverse) {
-  const price = pair.last || 0;
-  const open24 = pair.open24h || price;
-  const syntheticBars = [
-    { ts: Date.now() - 3600000, o: open24, h: Math.max(open24, price), l: Math.min(open24, price), c: open24, v: pair.vol24h || 0, quoteVol: pair.volCcy24h || 0 },
-    { ts: Date.now(), o: open24, h: Math.max(open24, price), l: Math.min(open24, price), c: price, v: pair.vol24h || 0, quoteVol: pair.volCcy24h || 0 }
-  ];
-  const evcProf = srvComputeEvcProfile(syntheticBars, syntheticBars, syntheticBars, price);
-  return {
-    symbol: pair.symbol,
-    base: pair.base,
-    market: isTokenUniverse ? 'TOKEN' : 'CRYPTO',
-    bestExchange: pair.bestExchange,
-    tvSymbol: pair.bestTvSymbol,
-    bestTvSymbol: pair.bestTvSymbol,
-    price,
-    open24h: open24,
-    vol24Usd: pair.volCcy24h || 0,
-    avg7dVolM: (pair.volCcy24h || 0) / 1e6,
-    adrV21: price > 0 && pair.high24h > pair.low24h ? Number((((pair.high24h - pair.low24h) / price) * 100).toFixed(2)) : 2.5,
-    ...evcProf,
-    raw15m: syntheticBars,
-    raw1h: syntheticBars,
-    barsC: syntheticBars,
-    barsV: syntheticBars,
-    barsE: syntheticBars,
-    isPreliminary: true
-  };
-}
-
-function buildPreliminaryEquityOrCfdAsset(symbol, market, bestExchange, bestTvSymbol) {
-  const baseBar = [{ ts: Date.now(), o: 0, h: 0, l: 0, c: 0, v: 0, quoteVol: 0 }];
-  return {
-    symbol,
-    base: symbol,
-    market,
-    bestExchange,
-    tvSymbol: bestTvSymbol,
-    bestTvSymbol,
-    price: 0,
-    open24h: 0,
-    vol24Usd: 0,
-    avg7dVolM: 0,
-    adrV21: market === 'CFD' ? 0.6 : 2.2,
-    emaMap: { '5_V': 0, '1H_10': 0, '1H_20': 0, '1D_10': 0, '1D_20': 0, '1W_10': 0, '1W_20': 0, '50_SMA': 0 },
-    sma50: 0,
-    sma50Rising: true,
-    sma50SlopePct: 0,
-    anchoredVwap: 0,
-    evcSignals: { stage1Breakout: false, stage1Breakdown: false, mmbPullback: false, flushReclaim: false },
-    raw15m: baseBar,
-    raw1h: baseBar,
-    barsC: baseBar,
-    barsV: baseBar,
-    barsE: baseBar,
-    isPreliminary: true
-  };
-}
-
+// ... existing code ...
 async function warmCryptoAndTokenizedUniverses() {
   try {
     const [okxSpotRes, okxSwapRes, binanceMap] = await Promise.all([
@@ -642,10 +235,11 @@ async function warmCryptoAndTokenizedUniverses() {
       fetchBinance24hTickers()
     ]);
 
-    const okxSpotRows = Array.isArray(okxSpotRes?.data) ? okxSpotRes.data : [];
-    const okxSwapRows = Array.isArray(okxSwapRes?.data) ? okxSwapRes.data : [];
+    const okxSpotRows = Array.isArray(okxSpotRes?.payload?.data) ? okxSpotRes.payload.data : [];
+    const okxSwapRows = Array.isArray(okxSwapRes?.payload?.data) ? okxSwapRes.payload.data : [];
     const combinedPairs = new Map();
 
+    // Map OKX Swap 24h USD volume so xStocks with Swap liquidity reflect full OKX volume
     const okxSwapVolByBase = new Map();
     for (const sw of okxSwapRows) {
       if (!sw.instId || !sw.instId.endsWith('-USDT-SWAP')) continue;
@@ -653,7 +247,7 @@ async function warmCryptoAndTokenizedUniverses() {
       okxSwapVolByBase.set(b, Number(sw.volCcy24h || 0));
     }
 
-    // 1. Seed from OKX SPOT (captures ALL OKX xStocks + OKX Spot Crypto pairs)
+    // 1. Seed from OKX SPOT (captures ALL 160 OKX xStocks + all OKX Spot Crypto pairs)
     for (const t of okxSpotRows) {
       if (!t.instId || !t.instId.endsWith('-USDT')) continue;
       const base = t.instId.replace('-USDT', '');
@@ -663,6 +257,7 @@ async function warmCryptoAndTokenizedUniverses() {
       const bnData = binanceMap.get(noHyphen);
       const bnVolUsd = bnData ? bnData.volCcy24h : 0;
 
+      // Determine highest-volume exchange for DMCharts!
       const useBinance = !isToken && bnData && bnVolUsd >= okxVolUsd;
       const bestExchange = isToken ? 'OKX' : (useBinance ? 'BINANCE' : 'OKX');
       const bestTvSymbol = `${bestExchange}:${noHyphen}`;
@@ -684,7 +279,7 @@ async function warmCryptoAndTokenizedUniverses() {
       });
     }
 
-    // 1b. Check OKX SWAP for tokenized stock pairs not in Spot
+    // 1b. Also check OKX SWAP for any tokenized stock pairs not already in Spot
     for (const t of okxSwapRows) {
       if (!t.instId || !t.instId.endsWith('-USDT-SWAP')) continue;
       const base = t.instId.replace('-USDT-SWAP', '');
@@ -711,7 +306,7 @@ async function warmCryptoAndTokenizedUniverses() {
       }
     }
 
-    // 2. Include high-volume Binance-only USDT pairs
+    // 2. Also include high-volume Binance-only USDT pairs if not on OKX
     for (const [noHyphen, bn] of binanceMap.entries()) {
       const base = noHyphen.replace(/USDT$/, '');
       const instId = `${base}-USDT`;
@@ -745,6 +340,7 @@ async function warmCryptoAndTokenizedUniverses() {
       .sort((a, b) => b.volCcy24h - a.volCcy24h)
       .slice(0, 350);
 
+    // Seed all pairs immediately into store so 100% of items are visible immediately
     const syncSeedList = (pairsList, isTokenUniverse, storeKey) => {
       const prevMap = new Map((backgroundStore[storeKey] || []).map((a) => [a.symbol, a]));
       backgroundStore[storeKey] = pairsList.map((p) => {
@@ -763,6 +359,7 @@ async function warmCryptoAndTokenizedUniverses() {
     if (cryptoPairs.length > 0) syncSeedList(cryptoPairs, false, 'CRYPTO');
     if (tokenPairs.length > 0) syncSeedList(tokenPairs, true, 'TOKEN');
 
+    // Hydrate full 15m and 1h bars using Binance Vision CDN & OKX (with graceful fallback so zero items are ever dropped)
     const hydrateList = async (pairsList, isTokenUniverse, storeKey) => {
       const existingBySym = new Map((backgroundStore[storeKey] || []).map((a) => [a.symbol, a]));
       const batchSize = 12;
@@ -811,6 +408,7 @@ async function warmCryptoAndTokenizedUniverses() {
               }
             }
 
+            // If low-volume xStock has few 15m/1H bars, fetch 1Dutc candles so it still gets full multi-day ADR & trend data
             if ((!bars15 || bars15.length < 8) && (!bars1h || bars1h.length < 8)) {
               const okx1d = await fetchOkxCandlesAsBars(okxQueryId, '1Dutc', 60);
               if (okx1d && Array.isArray(okx1d.data) && okx1d.data.length >= 2) {
@@ -846,7 +444,6 @@ async function warmCryptoAndTokenizedUniverses() {
             const barsC = bars1h.length >= 15 ? srvAggregateCandles(bars1h, 15) : bars1h;
             const price = pair.last || barsE[barsE.length - 1].c;
             const adrV21 = srvComputeAdr21Pct(barsV);
-            const evcProf = srvComputeEvcProfile(barsE, barsV, barsC, price);
 
             const recent7d = bars1h.slice(-168);
             const sumQuoteVol = recent7d.reduce((s, b) => s + (b.quoteVol || 0), 0);
@@ -865,7 +462,7 @@ async function warmCryptoAndTokenizedUniverses() {
               vol24Usd: pair.volCcy24h || 0,
               avg7dVolM,
               adrV21,
-              ...evcProf,
+              emaMap: srvComputeEmaMap(barsE, barsV, barsC, price),
               raw15m: bars15,
               raw1h: bars1h,
               barsC,
@@ -892,8 +489,33 @@ async function warmCryptoAndTokenizedUniverses() {
   }
 }
 
+function buildPreliminaryEquityOrCfdAsset(symbol, market, bestExchange, bestTvSymbol) {
+  const baseBar = [{ ts: Date.now(), o: 0, h: 0, l: 0, c: 0, v: 0, quoteVol: 0 }];
+  return {
+    symbol,
+    base: symbol,
+    market,
+    bestExchange,
+    tvSymbol: bestTvSymbol,
+    bestTvSymbol,
+    price: 0,
+    open24h: 0,
+    vol24Usd: 0,
+    avg7dVolM: 0,
+    adrV21: market === 'CFD' ? 0.6 : 2.2,
+    emaMap: { '1H_10': 0, '1H_20': 0, '1D_10': 0, '1D_20': 0, '1W_10': 0, '1W_20': 0 },
+    raw15m: baseBar,
+    raw1h: baseBar,
+    barsC: baseBar,
+    barsV: baseBar,
+    barsE: baseBar,
+    isPreliminary: true
+  };
+}
+
 async function warmCfdAndStocksUniverses() {
   try {
+    // 1. Pre-seed ALL 70 Forex, Metals, Energies & Global Indices immediately
     const cfdMap = new Map((backgroundStore.CFD || []).map((a) => [a.symbol, a]));
     for (const item of SERVER_CFD_CATALOG) {
       if (!cfdMap.has(item.symbol)) {
@@ -904,6 +526,7 @@ async function warmCfdAndStocksUniverses() {
     backgroundStore.CFD = SERVER_CFD_CATALOG.map((c) => cfdMap.get(c.symbol)).filter(Boolean);
     backgroundStore.lastUpdated.CFD = Date.now();
 
+    // Hydrate Forex/CFD in parallel batches of 8
     const cfdBatchSize = 8;
     for (let i = 0; i < SERVER_CFD_CATALOG.length; i += cfdBatchSize) {
       const chunk = SERVER_CFD_CATALOG.slice(i, i + cfdBatchSize);
@@ -919,7 +542,6 @@ async function warmCfdAndStocksUniverses() {
               const barsV = srvAggregateCandles(b15, 6);
               const barsC = srvAggregateCandles(b1h || b15, 15);
               const price = b15[b15.length - 1].c;
-              const evcProf = srvComputeEvcProfile(b15, barsV, barsC, price);
               cfdMap.set(item.symbol, {
                 symbol: item.symbol,
                 base: item.symbol,
@@ -932,7 +554,7 @@ async function warmCfdAndStocksUniverses() {
                 vol24Usd: 500000000,
                 avg7dVolM: 500,
                 adrV21: srvComputeAdr21Pct(barsV),
-                ...evcProf,
+                emaMap: srvComputeEmaMap(b15, barsV, barsC, price),
                 raw15m: b15,
                 raw1h: b1h || b15,
                 barsC,
@@ -960,7 +582,6 @@ async function warmCfdAndStocksUniverses() {
             const price = bars15[bars15.length - 1].c;
             const open24 = data1d.length >= 2 ? data1d[data1d.length - 2].close : bars15[0].o;
             const ex = item.tv.includes(':') ? item.tv.split(':')[0] : 'OANDA';
-            const evcProf = srvComputeEvcProfile(bars15, barsV, barsC, price);
             cfdMap.set(item.symbol, {
               symbol: item.symbol,
               base: item.symbol,
@@ -973,7 +594,7 @@ async function warmCfdAndStocksUniverses() {
               vol24Usd: 250000000,
               avg7dVolM: 250,
               adrV21: srvComputeAdr21Pct(barsV),
-              ...evcProf,
+              emaMap: srvComputeEmaMap(bars15, barsV, barsC, price),
               raw15m: bars15,
               raw1h: srvAggregateCandles(bars15, 4),
               barsC,
@@ -989,6 +610,7 @@ async function warmCfdAndStocksUniverses() {
     }
     backgroundStore.warmingUp.CFD = false;
 
+    // 2. Pre-seed ALL 135+ US Stocks & ETFs immediately
     const stocksMap = new Map((backgroundStore.STOCKS || []).map((a) => [a.symbol, a]));
     for (const sym of SERVER_STOCKS_CATALOG) {
       if (!stocksMap.has(sym)) {
@@ -1000,6 +622,7 @@ async function warmCfdAndStocksUniverses() {
     backgroundStore.STOCKS = SERVER_STOCKS_CATALOG.map((s) => stocksMap.get(s)).filter(Boolean);
     backgroundStore.lastUpdated.STOCKS = Date.now();
 
+    // Hydrate US Stocks in parallel batches of 8
     const stocksBatchSize = 8;
     for (let i = 0; i < SERVER_STOCKS_CATALOG.length; i += stocksBatchSize) {
       const chunk = SERVER_STOCKS_CATALOG.slice(i, i + stocksBatchSize);
@@ -1025,7 +648,6 @@ async function warmCfdAndStocksUniverses() {
               ? recent7d.reduce((s, b) => s + (b.v || 0) * (b.c || price), 0) / recent7d.length / 1e6
               : 50;
             const tvSym = OKX_EQUITY_PERP_SET.has(sym) ? `OKX:${sym}USDT.P` : `NASDAQ:${sym}`;
-            const evcProf = srvComputeEvcProfile(barsE, barsV, barsC, price);
 
             stocksMap.set(sym, {
               symbol: sym,
@@ -1039,7 +661,7 @@ async function warmCfdAndStocksUniverses() {
               vol24Usd: avg7dDollarVolM * 1e6,
               avg7dVolM: avg7dDollarVolM,
               adrV21: srvComputeAdr21Pct(barsV),
-              ...evcProf,
+              emaMap: srvComputeEmaMap(barsE, barsV, barsC, price),
               raw15m: bars15,
               raw1h: barsE,
               barsC,
@@ -1058,300 +680,4 @@ async function warmCfdAndStocksUniverses() {
     console.warn('Background CFD/Stocks warmup warning:', err?.message || err);
   }
 }
-
-// ============================================================================
-// 5. DYNAMIC TIMEFRAME RESAMPLER FOR SNAPSHOT QUERIES (H / M / L / S)
-// ============================================================================
-function parseTfMinutesServer(tfStr, fallbackMins = 15) {
-  if (!tfStr) return fallbackMins;
-  const s = String(tfStr).trim();
-  if (s === '1D' || s === 'D') return 1440;
-  if (s === '1W' || s === 'W') return 10080;
-  if (s === '1M' || s === 'M') return 43200;
-  const m = s.toLowerCase().match(/^(\d+(?:\.\d+)?)\s*(m|h|d|w)?$/);
-  if (!m) return fallbackMins;
-  const num = parseFloat(m[1]);
-  const unit = m[2] || 'm';
-  if (unit === 'h') return Math.round(num * 60);
-  if (unit === 'd') return Math.round(num * 1440);
-  if (unit === 'w') return Math.round(num * 10080);
-  return Math.round(num);
-}
-
-function projectAssetToRequestedTimeframes(asset, eMins, vMins, cMins) {
-  if (!asset || asset.isPreliminary || !Array.isArray(asset.raw15m) || asset.raw15m.length < 4) {
-    return asset;
-  }
-
-  const base15 = asset.raw15m;
-  const base1h = Array.isArray(asset.raw1h) && asset.raw1h.length >= 4 ? asset.raw1h : srvAggregateCandles(base15, 4);
-
-  const pickResampled = (targetMins) => {
-    if (targetMins <= 30) {
-      const f = Math.max(1, Math.round(targetMins / 15));
-      return srvAggregateCandles(base15, f);
-    }
-    const f = Math.max(1, Math.round(targetMins / 60));
-    return srvAggregateCandles(base1h, f);
-  };
-
-  const barsE = pickResampled(eMins);
-  const barsV = pickResampled(vMins);
-  const barsC = pickResampled(cMins);
-
-  const resolvedE = barsE.length >= 2 ? barsE : asset.barsE;
-  const resolvedV = barsV.length >= 2 ? barsV : asset.barsV;
-  const resolvedC = barsC.length >= 2 ? barsC : asset.barsC;
-
-  const adrV21 = srvComputeAdr21Pct(resolvedV);
-  const evcProf = srvComputeEvcProfile(resolvedE, resolvedV, resolvedC, asset.price);
-
-  return {
-    ...asset,
-    adrV21,
-    ...evcProf,
-    barsE: resolvedE,
-    barsV: resolvedV,
-    barsC: resolvedC
-  };
-}
-
-// ============================================================================
-// 6. HTTP / EXPRESS ROUTES & STARTUP
-// ============================================================================
-const STATIC_MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff': 'font/woff',
-  '.woff2': 'font/woff2',
-  '.ttf': 'font/ttf',
-  '.wasm': 'application/wasm'
-};
-
-function tryServeStaticAsset(reqPathname, res) {
-  let decodedPath = '/';
-  try {
-    decodedPath = decodeURIComponent(reqPathname || '/');
-  } catch {
-    return false;
-  }
-
-  const sanitized = decodedPath.replace(/\0/g, '');
-  const candidateRoots = [path.join(__dirname, 'public'), __dirname];
-
-  for (const rootDir of candidateRoots) {
-    const resolvedRoot = path.resolve(rootDir);
-    const relativeReq = sanitized.replace(/^\/+/, '');
-    const targetPath = path.resolve(resolvedRoot, relativeReq);
-
-    if (!targetPath.startsWith(resolvedRoot)) continue;
-
-    try {
-      if (fs.existsSync(targetPath)) {
-        const stat = fs.statSync(targetPath);
-        if (stat.isDirectory()) {
-          const dirIndex = path.join(targetPath, 'index.html');
-          if (fs.existsSync(dirIndex)) {
-            const html = fs.readFileSync(dirIndex, 'utf8');
-            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end(html);
-            return true;
-          }
-        } else if (stat.isFile()) {
-          const ext = path.extname(targetPath).toLowerCase();
-          if (ext === '.js' && targetPath === path.resolve(__filename)) continue;
-          const contentType = STATIC_MIME_TYPES[ext] || 'application/octet-stream';
-          const content = fs.readFileSync(targetPath);
-          res.writeHead(200, { 'Content-Type': contentType });
-          res.end(content);
-          return true;
-        }
-      }
-    } catch {}
-  }
-
-  return false;
-}
-
-function sendJson(res, statusCode, data) {
-  const body = JSON.stringify(data);
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Cache-Control': 'no-store'
-  });
-  res.end(body);
-}
-
-async function handleApiRequest(req, res, parsedUrl) {
-  const pathname = parsedUrl.pathname;
-
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization'
-    });
-    res.end();
-    return true;
-  }
-
-  if (pathname === '/api/health') {
-    sendJson(res, 200, {
-      ok: true,
-      uptimeSec: Math.round(process.uptime()),
-      counts: {
-        CRYPTO: backgroundStore.CRYPTO.length,
-        TOKEN: backgroundStore.TOKEN.length,
-        CFD: backgroundStore.CFD.length,
-        STOCKS: backgroundStore.STOCKS.length
-      },
-      warmingUp: backgroundStore.warmingUp,
-      lastUpdated: backgroundStore.lastUpdated
-    });
-    return true;
-  }
-
-  if (pathname === '/api/screener/snapshot') {
-    const t0 = Date.now();
-    const universe = String(parsedUrl.searchParams.get('universe') || 'CRYPTO').toUpperCase();
-    const eMins = parseTfMinutesServer(parsedUrl.searchParams.get('e'), 15);
-    const vMins = parseTfMinutesServer(parsedUrl.searchParams.get('v'), 90);
-    const cMins = parseTfMinutesServer(parsedUrl.searchParams.get('c'), 900);
-
-    if (universe === 'ALL') {
-      const data = {};
-      for (const k of ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS']) {
-        data[k] = (backgroundStore[k] || []).map((item) => projectAssetToRequestedTimeframes(item, eMins, vMins, cMins));
-      }
-      sendJson(res, 200, {
-        ok: true,
-        universe: 'ALL',
-        latencyMs: Date.now() - t0,
-        warmingUp: Object.values(backgroundStore.warmingUp).some(Boolean),
-        data
-      });
-      return true;
-    }
-
-    const validKey = ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].includes(universe) ? universe : 'CRYPTO';
-    const items = (backgroundStore[validKey] || []).map((item) => projectAssetToRequestedTimeframes(item, eMins, vMins, cMins));
-
-    sendJson(res, 200, {
-      ok: true,
-      universe: validKey,
-      latencyMs: Date.now() - t0,
-      warmingUp: !!backgroundStore.warmingUp[validKey],
-      items
-    });
-    return true;
-  }
-
-  if (pathname === '/api/klines') {
-    const rawSym = String(parsedUrl.searchParams.get('symbol') || 'BTC-USDT').toUpperCase();
-    const interval = String(parsedUrl.searchParams.get('interval') || '15m');
-    const limit = Math.min(300, Math.max(20, Number(parsedUrl.searchParams.get('limit') || 150)));
-
-    let bars = null;
-    if (rawSym.endsWith('-USDT') || rawSym.endsWith('USDT')) {
-      const noHyphen = rawSym.replace(/-/g, '');
-      const okxId = rawSym.includes('-') ? rawSym : `${rawSym.replace(/USDT$/, '')}-USDT`;
-      bars = await fetchBinanceKlinesAsBars(noHyphen, interval, limit);
-      if (!bars || bars.length < 5) {
-        const okxBarMap = { '1m': '1m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1H', '4h': '4H', '1d': '1Dutc', '1w': '1Wutc' };
-        const okxRes = await fetchOkxCandlesAsBars(okxId, okxBarMap[interval.toLowerCase()] || '15m', limit);
-        if (okxRes && Array.isArray(okxRes.data)) {
-          bars = okxRes.data.slice().reverse().map((d) => ({
-            ts: Number(d[0]),
-            o: Number(d[1]),
-            h: Number(d[2]),
-            l: Number(d[3]),
-            c: Number(d[4]),
-            v: Number(d[5])
-          }));
-        }
-      }
-    } else {
-      const yfInterval = ['1d', '1D', '1w', '1W'].includes(interval) ? '1d' : '15m';
-      const yf = await fetchStockOrForexBars(rawSym, yfInterval);
-      if (yf && Array.isArray(yf.bars)) {
-        bars = yf.bars.map((b) => ({ ts: b.time, o: b.open, h: b.high, l: b.low, c: b.close, v: b.volume }));
-      }
-    }
-
-    sendJson(res, 200, { ok: true, symbol: rawSym, interval, bars: bars || [] });
-    return true;
-  }
-
-  return false;
-}
-
-function startServer() {
-  const indexFilePath = path.join(__dirname, 'index.html');
-
-  const requestListener = async (req, res) => {
-    try {
-      const parsedUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-      const handledApi = await handleApiRequest(req, res, parsedUrl);
-      if (handledApi) return;
-
-      if (parsedUrl.pathname === '/' || parsedUrl.pathname === '/index.html' || parsedUrl.pathname === '/terminal') {
-        if (fs.existsSync(indexFilePath)) {
-          const html = fs.readFileSync(indexFilePath, 'utf8');
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          res.end(html);
-          return;
-        }
-      }
-
-      if (tryServeStaticAsset(parsedUrl.pathname, res)) {
-        return;
-      }
-
-      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: 'Not Found' }));
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: err?.message || 'Internal Server Error' }));
-    }
-  };
-
-  if (express) {
-    const app = express();
-    app.use(requestListener);
-    app.listen(PORT, () => {
-      console.log(`[CHAWIES / MENTFX EVC SCREENER] Express server running on http://localhost:${PORT}`);
-    });
-  } else {
-    const server = http.createServer(requestListener);
-    server.listen(PORT, () => {
-      console.log(`[CHAWIES / MENTFX EVC SCREENER] HTTP server running on http://localhost:${PORT}`);
-    });
-  }
-
-  // Trigger initial background universe warmup immediately on boot
-  warmCryptoAndTokenizedUniverses();
-  warmCfdAndStocksUniverses();
-
-  // Periodic background refresh every 45 seconds
-  setInterval(() => {
-    warmCryptoAndTokenizedUniverses();
-  }, 45000);
-
-  setInterval(() => {
-    warmCfdAndStocksUniverses();
-  }, 90000);
-}
-
-startServer();
+// ... existing code ...
