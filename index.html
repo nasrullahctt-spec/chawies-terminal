@@ -2192,6 +2192,8 @@
 
     async function fetchCloudUserData(clerkUser) {
       if (!clerkUser) return null;
+
+      // 1. Primary: Clerk user unsafeMetadata
       try {
         if (typeof clerkUser.reload === 'function') {
           await clerkUser.reload();
@@ -2202,6 +2204,7 @@
         }
       } catch {}
 
+      // 2. Secondary: Supabase if configured
       try {
         if (window.supabase && typeof window.supabase.from === 'function') {
           const { data } = await window.supabase
@@ -2211,6 +2214,17 @@
             .maybeSingle();
           if (data && data.payload) {
             return normalizeLoadedUserPayload(data.payload);
+          }
+        }
+      } catch {}
+
+      // 3. Tertiary: Server UID state backup endpoint
+      try {
+        const res = await fetch(`/api/user/state?uid=${encodeURIComponent(clerkUser.id)}`, { cache: 'no-store' });
+        if (res.ok) {
+          const json = await res.json();
+          if (json && json.ok && json.data && Object.keys(json.data).length > 0) {
+            return normalizeLoadedUserPayload(json.data);
           }
         }
       } catch {}
@@ -2336,6 +2350,14 @@
             .from('user_terminal_states')
             .upsert({ user_id: uid, payload, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
         }
+      } catch {}
+
+      try {
+        await fetch('/api/user/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid, data: payload })
+        });
       } catch {}
     }
 
@@ -2884,217 +2906,388 @@
       return null;
     }
 
-    function attachChartWidgetInstance(paneIdx, frame, attempt = 0) {
-      if (!frame || !frame.isConnected) return;
-      const pane = state.chartPanes[paneIdx];
-      if (!pane) return;
+    function attachWidgetListenersToPane(paneIdx, frameEl) {
+      const reg = chartInstanceRegistry[paneIdx];
+      if (!reg || !frameEl) return;
 
-      const velaParams = buildDmChartParams(pane.symbol, pane.tf);
-      const targetBridgeSym = velaParams.bridgeSymbol;
-      const targetInterval = velaParams.interval;
-
-      try {
-        const win = frame.contentWindow;
-        if (!win) return;
-
-        if (typeof window.installSafeWebSocketGuard === 'function') {
-          window.installSafeWebSocketGuard(win);
-        }
-        if (typeof window.installSafeFetchStateGuard === 'function') {
-          window.installSafeFetchStateGuard(win);
-        }
-
+      let attempts = 0;
+      const probe = () => {
+        attempts++;
         try {
-          win.postMessage({
-            type: 'SET_SYMBOL',
-            name: 'set-symbol',
-            asset: velaParams.asset,
-            exchange: velaParams.exchange,
-            tf: Number(velaParams.tf),
-            pair: velaParams.pair,
-            symbol: targetBridgeSym,
-            interval: targetInterval
-          }, '*');
+          const win = frameEl.contentWindow;
+          if (!win) return;
+          window.installSafeFetchStateGuard(win);
+          window.installSafeWebSocketGuard(win);
+
+          const widget = findChartWidgetInWindow(win);
+          if (widget) {
+            reg.widget = widget;
+            const bindActiveChart = () => {
+              try {
+                const chart = widget.activeChart();
+                if (!chart) return;
+                reg.chart = chart;
+                if (!reg.bound) {
+                  reg.bound = true;
+                  if (typeof chart.onIntervalChanged === 'function') {
+                    chart.onIntervalChanged().subscribe(null, (interval) => {
+                      handlePaneIntervalChanged(paneIdx, interval);
+                    });
+                  }
+                  if (typeof chart.onSymbolChanged === 'function') {
+                    chart.onSymbolChanged().subscribe(null, (symData) => {
+                      const rawSym = typeof symData === 'string' ? symData : (symData?.ticker || symData?.name);
+                      if (rawSym) {
+                        const norm = normalizeTerminalSymbol(rawSym);
+                        const p = state.chartPanes[paneIdx];
+                        if (p && norm && p.symbol !== norm) {
+                          p.symbol = norm;
+                          state.selectedSymbol = norm;
+                          updatePaneHeaderDOM(paneIdx);
+                          updateTopHeaderSymbolInfo();
+                          renderProWatchlistUI();
+                          persistCurrentUserData();
+                        }
+                      }
+                    });
+                  }
+                  if (typeof chart.onDataLoaded === 'function') {
+                    chart.onDataLoaded().subscribe(null, () => {
+                      persistCurrentUserData();
+                    });
+                  }
+                }
+              } catch {}
+            };
+
+            if (typeof widget.onChartReady === 'function') {
+              widget.onChartReady(bindActiveChart);
+            } else {
+              bindActiveChart();
+            }
+            return;
+          }
         } catch {}
 
-        const widget = findChartWidgetInWindow(win);
+        if (attempts < 12) {
+          setTimeout(probe, 250);
+        }
+      };
 
-        if (widget && typeof widget.activeChart === 'function') {
-          const reg = chartInstanceRegistry[paneIdx];
-          reg.widget = widget;
+      setTimeout(probe, 180);
+    }
 
-          const bindReadyChart = () => {
-            try {
-              const chart = widget.activeChart();
-              if (!chart) return;
-              reg.chart = chart;
+    function bindChartPostMessageListener() {
+      window.addEventListener('message', (event) => {
+        try {
+          const data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data;
+          if (!data || typeof data !== 'object') return;
 
-              reg.suppressIntervalEventUntil = Date.now() + 700;
-
-              if (typeof chart.setResolution === 'function') {
-                const curRes = typeof chart.resolution === 'function' ? String(chart.resolution()) : '';
-                if (curRes && curRes !== targetInterval) {
-                  chart.setResolution(targetInterval, () => {
-                    reg.appliedInterval = targetInterval;
-                    updatePaneHeaderDOM(paneIdx);
-                  });
-                } else {
-                  reg.appliedInterval = targetInterval;
-                }
-              }
-
-              if (typeof chart.setSymbol === 'function') {
-                const curSym = typeof chart.symbol === 'function' ? String(chart.symbol()).toUpperCase().replace(/-/g, '') : '';
-                if (!curSym || !curSym.endsWith(targetBridgeSym)) {
-                  chart.setSymbol(targetBridgeSym, () => {
-                    reg.appliedDmSym = targetBridgeSym;
-                    updatePaneHeaderDOM(paneIdx);
-                  });
-                } else {
-                  reg.appliedDmSym = targetBridgeSym;
-                }
-              }
-
-              if (!reg.bound) {
-                reg.bound = true;
-
-                if (typeof chart.onIntervalChanged === 'function') {
-                  chart.onIntervalChanged().subscribe(null, (newInterval) => {
-                    handlePaneIntervalChanged(paneIdx, newInterval);
-                  });
-                }
-
-                if (typeof chart.onSymbolChanged === 'function') {
-                  chart.onSymbolChanged().subscribe(null, () => {
-                    try {
-                      const actualSym = typeof chart.symbol === 'function' ? String(chart.symbol()) : '';
-                      if (actualSym) {
-                        reg.appliedDmSym = actualSym;
-                        const labelEl = document.getElementById(`pane-sym-label-${paneIdx}`);
-                        if (labelEl) labelEl.textContent = actualSym;
-                      }
-                    } catch {}
-                  });
-                }
-              }
-
-              updatePaneHeaderDOM(paneIdx);
-            } catch {}
-          };
-
-          if (typeof widget.onChartReady === 'function') {
-            widget.onChartReady(bindReadyChart);
-          } else {
-            bindReadyChart();
+          // Identify which pane iframe originated the message
+          let matchedPaneIdx = state.activePaneIndex;
+          for (let i = 0; i < 4; i++) {
+            const f = document.getElementById(`dmcharts-frame-${i}`);
+            if (f && f.contentWindow === event.source) {
+              matchedPaneIdx = i;
+              break;
+            }
           }
-          return;
+
+          if (data.type === 'DRAWINGS_UPDATED' || data.event === 'drawing_saved' || data.name === 'tv-widget-drawing-saved') {
+            persistCurrentUserData();
+            return;
+          }
+
+          const incomingSym = data.symbol || data.pair || data.ticker || data.data?.symbol;
+          const incomingRes = data.interval || data.resolution || data.tf || data.data?.interval || data.data?.resolution;
+
+          if (incomingSym) {
+            const norm = normalizeTerminalSymbol(incomingSym);
+            const pane = state.chartPanes[matchedPaneIdx];
+            if (norm && pane && pane.symbol !== norm) {
+              pane.symbol = norm;
+              state.selectedSymbol = norm;
+              updatePaneHeaderDOM(matchedPaneIdx);
+              updateTopHeaderSymbolInfo();
+              renderProWatchlistUI();
+              persistCurrentUserData();
+            }
+          }
+
+          if (incomingRes) {
+            handlePaneIntervalChanged(matchedPaneIdx, incomingRes);
+          }
+        } catch {}
+      });
+    }
+
+    function applySymbolAndIntervalToPaneInstance(paneIdx, { symbolChanged = true, tfChanged = true } = {}) {
+      const pane = state.chartPanes[paneIdx];
+      const frame = document.getElementById(`dmcharts-frame-${paneIdx}`);
+      const reg = chartInstanceRegistry[paneIdx];
+      if (!pane || !frame) return;
+
+      const p = buildDmChartParams(pane.symbol, pane.tf);
+      const nextUrl = buildDmChartUrl(pane.symbol, pane.tf);
+
+      primeLocalStorageForPane(p.dmSym, p.interval, p);
+
+      let handledInPlace = false;
+      if (reg && reg.chart && typeof reg.chart.setSymbol === 'function') {
+        try {
+          reg.suppressIntervalEventUntil = Date.now() + 1200;
+          if (symbolChanged && tfChanged) {
+            reg.chart.setSymbol(p.dmSym, p.interval, () => {});
+            handledInPlace = true;
+          } else if (symbolChanged) {
+            reg.chart.setSymbol(p.dmSym, p.interval, () => {});
+            handledInPlace = true;
+          } else if (tfChanged && typeof reg.chart.setResolution === 'function') {
+            reg.chart.setResolution(p.interval, () => {});
+            handledInPlace = true;
+          }
+          reg.appliedDmSym = p.dmSym;
+          reg.appliedInterval = p.interval;
+        } catch {}
+      }
+
+      try {
+        if (frame.contentWindow) {
+          frame.contentWindow.postMessage({
+            type: 'CHAWIES_CHART_SYNC',
+            symbol: p.bridgeSymbol,
+            dmSymbol: p.dmSym,
+            asset: p.asset,
+            exchange: p.exchange,
+            pair: p.pair,
+            tf: p.tf,
+            interval: p.interval
+          }, '*');
         }
       } catch {}
 
-      if (attempt < 40) {
-        setTimeout(() => attachChartWidgetInstance(paneIdx, frame, attempt + 1), 150);
-      }
-    }
-
-    function applySymbolAndIntervalToPaneInstance(paneIdx, { symbolChanged = true, tfChanged = false } = {}) {
-      const pane = state.chartPanes[paneIdx];
-      const frame = document.getElementById(`dmcharts-frame-${paneIdx}`);
-      if (!pane || !frame) return;
-
-      const velaParams = buildDmChartParams(pane.symbol, pane.tf);
-      const dmSym = velaParams.dmSym;
-      const bridgeSym = velaParams.bridgeSymbol;
-      const interval = velaParams.interval;
-      const nextUrl = buildDmChartUrl(pane.symbol, pane.tf);
-      const reg = chartInstanceRegistry[paneIdx];
-
-      if (frame.dataset.booted === '1' && reg.appliedDmSym === bridgeSym && !tfChanged) {
-        return;
-      }
-
-      if (!symbolChanged && !tfChanged && frame.dataset.booted === '1') {
-        return;
-      }
-
-      primeLocalStorageForPane(dmSym, interval, velaParams);
-      reg.suppressIntervalEventUntil = Date.now() + 700;
-      reg.appliedDmSym = bridgeSym;
-      reg.appliedInterval = interval;
-
-      const dispatchBridgeMessages = () => {
-        try {
-          const win = frame.contentWindow;
-          if (!win) return;
-          win.postMessage({
-            type: 'SET_SYMBOL',
-            name: 'set-symbol',
-            asset: velaParams.asset,
-            exchange: velaParams.exchange,
-            tf: Number(velaParams.tf),
-            pair: velaParams.pair,
-            symbol: bridgeSym,
-            interval: interval,
-            resolution: interval
-          }, '*');
-          win.postMessage({
-            type: 'SET_ASSET',
-            asset: velaParams.asset,
-            exchange: velaParams.exchange,
-            tf: Number(velaParams.tf),
-            pair: velaParams.pair,
-            symbol: bridgeSym,
-            interval: interval,
-            resolution: interval
-          }, '*');
-        } catch {}
-      };
-
-      if (frame.dataset.booted === '1' && symbolChanged && !tfChanged) {
-        dispatchBridgeMessages();
-        if (reg.chart && typeof reg.chart.setSymbol === 'function') {
-          try {
-            reg.chart.setSymbol(bridgeSym, () => updatePaneHeaderDOM(paneIdx));
-          } catch {}
-        } else {
-          attachChartWidgetInstance(paneIdx, frame, 0);
+      if (!handledInPlace && frame.dataset.src !== nextUrl) {
+        if (reg) {
+          reg.widget = null;
+          reg.chart = null;
+          reg.bound = false;
+          reg.appliedDmSym = p.dmSym;
+          reg.appliedInterval = p.interval;
         }
         frame.dataset.src = nextUrl;
+        frame.src = nextUrl;
+      }
+
+      updatePaneHeaderDOM(paneIdx);
+    }
+
+    function getVisiblePaneCount() {
+      if (state.chartLayout === 'single') return 1;
+      if (state.chartLayout === 'cols-2' || state.chartLayout === 'rows-2') return 2;
+      if (state.chartLayout === 'cve-3') return 3;
+      return 4;
+    }
+
+    function setChartLayout(layoutKey) {
+      state.chartLayout = layoutKey;
+      const maxPanes = getVisiblePaneCount();
+      if (state.activePaneIndex >= maxPanes) {
+        state.activePaneIndex = 0;
+      }
+      syncChartPanesStateFromHorizon(false);
+      syncLayoutSetupUI();
+      syncHorizonHeaderUI();
+      syncMultiChartPanes({ symbolChanged: true, tfChanged: true, immediate: true });
+      persistCurrentUserData();
+    }
+
+    function toggleLayoutPopover(e) {
+      if (e) e.stopPropagation();
+      document.getElementById('tf-editor-popover').classList.add('hidden');
+      const pop = document.getElementById('layout-setup-popover');
+      const willOpen = pop.classList.contains('hidden');
+      pop.classList.toggle('hidden', !willOpen);
+      if (willOpen) syncLayoutSetupUI();
+    }
+
+    function toggleSyncOption(type, checked) {
+      if (type === 'symbol') state.syncSymbol = checked;
+      if (type === 'timeframe') state.syncTimeframe = checked;
+      if (type === 'horizon') {
+        state.horizonSync = checked;
+        if (checked && state.chartLayout !== 'single') {
+          syncChartPanesStateFromHorizon(false);
+          updateAllPaneHeadersDOM();
+          syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
+        }
+      }
+      syncLayoutSetupUI();
+      persistCurrentUserData();
+    }
+
+    function syncLayoutSetupUI() {
+      ['single', 'cols-2', 'rows-2', 'cve-3', 'grid-2x2'].forEach((key) => {
+        const btn = document.getElementById(`layout-opt-${key}`);
+        if (!btn) return;
+        const active = state.chartLayout === key;
+        btn.className = active
+          ? 'layout-opt-btn p-1.5 rounded-[3px] border border-[#2962ff] bg-[#2962ff]/20 text-white flex flex-col items-center gap-1 cursor-pointer'
+          : 'layout-opt-btn p-1.5 rounded-[3px] border border-ziks-border bg-ziks-bg hover:bg-ziks-hover text-ziks-muted hover:text-white flex flex-col items-center gap-1 cursor-pointer';
+      });
+
+      const symCb = document.getElementById('sync-symbol-toggle');
+      const tfCb = document.getElementById('sync-tf-toggle');
+      const horCb = document.getElementById('sync-horizon-toggle');
+      if (symCb) symCb.checked = !!state.syncSymbol;
+      if (tfCb) tfCb.checked = !!state.syncTimeframe;
+      if (horCb) horCb.checked = !!state.horizonSync;
+    }
+
+    function setActiveChartPane(idx) {
+      if (state.activePaneIndex === idx) return;
+      state.activePaneIndex = idx;
+      const pane = state.chartPanes[idx];
+      if (pane) {
+        state.selectedSymbol = pane.symbol;
+        updateTopHeaderSymbolInfo();
+        renderProWatchlistUI();
+        renderScreener();
+      }
+      updateAllPaneHeadersDOM();
+      syncHorizonHeaderUI();
+    }
+
+    function updatePaneHeaderDOM(idx) {
+      const pane = state.chartPanes[idx];
+      const paneBox = document.getElementById(`chart-pane-box-${idx}`);
+      if (!pane || !paneBox) return;
+
+      const isSelected = idx === state.activePaneIndex && state.chartLayout !== 'single';
+      paneBox.className = `relative w-full h-full min-h-0 min-w-0 bg-ziks-bg flex flex-col overflow-hidden ${
+        state.chartLayout === 'cve-3' && idx === 0 ? 'row-span-2' : ''
+      } ${isSelected ? 'ring-1 ring-inset ring-[#2962ff]' : ''}`;
+
+      const roleBadge = document.getElementById(`pane-role-badge-${idx}`);
+      if (roleBadge) {
+        const showRole = (state.chartLayout !== 'single' && state.horizonSync && pane.role) || (state.chartLayout === 'single' && pane.role);
+        if (showRole) {
+          const roleColors = {
+            C: 'bg-[#089981]/20 text-[#34d399] border-[#089981]/40',
+            V: 'bg-[#2962ff]/20 text-[#699bff] border-[#2962ff]/40',
+            E: 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+          };
+          roleBadge.className = `px-1 py-0.2 rounded-[2px] border font-mono text-[9px] font-bold ${roleColors[pane.role] || 'bg-ziks-panel text-white border-ziks-border'}`;
+          roleBadge.textContent = pane.role;
+          roleBadge.classList.remove('hidden');
+        } else {
+          roleBadge.classList.add('hidden');
+        }
+      }
+
+      const symLabel = document.getElementById(`pane-sym-label-${idx}`);
+      if (symLabel) symLabel.textContent = formatDmSymbol(pane.symbol);
+
+      const tfLabel = document.getElementById(`pane-tf-label-${idx}`);
+      if (tfLabel) tfLabel.textContent = pane.tf;
+    }
+
+    function updateAllPaneHeadersDOM() {
+      const count = getVisiblePaneCount();
+      for (let i = 0; i < count; i++) {
+        updatePaneHeaderDOM(i);
+      }
+    }
+
+    function buildPersistentChartGridStructure() {
+      chartBootGeneration++;
+      const grid = document.getElementById('multi-chart-grid');
+      if (!grid) return;
+      const count = getVisiblePaneCount();
+
+      let gridClass = 'flex-1 min-w-0 min-h-0 w-full h-full grid gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden ';
+      if (state.chartLayout === 'single') gridClass += 'grid-cols-1 grid-rows-1';
+      else if (state.chartLayout === 'cols-2') gridClass += 'grid-cols-2 grid-rows-1';
+      else if (state.chartLayout === 'rows-2') gridClass += 'grid-cols-1 grid-rows-2';
+      else if (state.chartLayout === 'cve-3') gridClass += 'grid-cols-2 grid-rows-2';
+      else gridClass += 'grid-cols-2 grid-rows-2';
+
+      grid.className = gridClass;
+      grid.innerHTML = '';
+
+      for (let idx = 0; idx < count; idx++) {
+        const pane = state.chartPanes[idx] || { id: idx, symbol: state.selectedSymbol, tf: '15m', role: null };
+        const paneBox = document.createElement('div');
+        paneBox.id = `chart-pane-box-${idx}`;
+        paneBox.onclick = () => setActiveChartPane(idx);
+
+        const p = buildDmChartParams(pane.symbol, pane.tf);
+        const dmUrl = buildDmChartUrl(pane.symbol, pane.tf);
+        primeLocalStorageForPane(p.dmSym, p.interval, p);
+
+        if (chartInstanceRegistry[idx]) {
+          chartInstanceRegistry[idx].widget = null;
+          chartInstanceRegistry[idx].chart = null;
+          chartInstanceRegistry[idx].bound = false;
+          chartInstanceRegistry[idx].appliedDmSym = p.dmSym;
+          chartInstanceRegistry[idx].appliedInterval = p.interval;
+        }
+
+        paneBox.innerHTML = `
+          <div class="h-[22px] px-2 bg-ziks-panel/95 border-b border-ziks-border flex items-center justify-between gap-1.5 shrink-0 select-none">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span id="pane-role-badge-${idx}" class="hidden"></span>
+              <span id="pane-sym-label-${idx}" class="font-mono text-[10px] font-bold text-white truncate">${formatDmSymbol(pane.symbol)}</span>
+              <span id="pane-tf-label-${idx}" class="px-1 py-0.2 rounded-[2px] bg-ziks-bg border border-ziks-border font-mono text-[9px] font-bold text-[#699bff]">${pane.tf}</span>
+            </div>
+            <div class="flex items-center gap-1">
+              <button type="button" onclick="event.stopPropagation(); setActiveChartPane(${idx}); openFixedDmWindow();" title="Popout DM Charts" class="text-[9px] font-mono text-ziks-muted hover:text-white px-1 cursor-pointer">↗</button>
+            </div>
+          </div>
+          <div class="relative flex-1 w-full h-full min-h-0 bg-ziks-bg overflow-hidden">
+            <iframe
+              id="dmcharts-frame-${idx}"
+              src="${dmUrl}"
+              data-src="${dmUrl}"
+              class="w-full h-full border-0 block bg-ziks-bg"
+              allow="clipboard-read; clipboard-write; fullscreen"
+            ></iframe>
+          </div>
+        `;
+        grid.appendChild(paneBox);
+
+        const iframeEl = document.getElementById(`dmcharts-frame-${idx}`);
+        if (iframeEl) {
+          iframeEl.addEventListener('load', () => {
+            attachWidgetListenersToPane(idx, iframeEl);
+          });
+        }
+      }
+
+      updateAllPaneHeadersDOM();
+    }
+
+    function flushPendingChartPaneUpdates() {
+      const { symbolChanged, tfChanged } = pendingChartSyncFlags;
+      pendingChartSyncFlags = { symbolChanged: false, tfChanged: false };
+
+      const count = getVisiblePaneCount();
+      const existingFrame0 = document.getElementById('dmcharts-frame-0');
+      const existingGridCount = document.querySelectorAll('[id^="dmcharts-frame-"]').length;
+
+      if (!existingFrame0 || existingGridCount !== count) {
+        buildPersistentChartGridStructure();
         return;
       }
 
-      dispatchBridgeMessages();
-
-      reg.widget = null;
-      reg.chart = null;
-      reg.bound = false;
-      frame.dataset.booted = '1';
-      frame.dataset.src = nextUrl;
-      frame.onload = () => {
-        attachChartWidgetInstance(paneIdx, frame, 0);
-      };
-      frame.src = nextUrl;
+      for (let idx = 0; idx < count; idx++) {
+        applySymbolAndIntervalToPaneInstance(idx, { symbolChanged, tfChanged });
+      }
+      updateAllPaneHeadersDOM();
     }
 
-    function scheduleChartInstancesUpdate({ symbolChanged = false, tfChanged = false, immediate = false } = {}) {
+    function syncMultiChartPanes({ symbolChanged = true, tfChanged = false, immediate = false } = {}) {
       pendingChartSyncFlags.symbolChanged = pendingChartSyncFlags.symbolChanged || symbolChanged;
       pendingChartSyncFlags.tfChanged = pendingChartSyncFlags.tfChanged || tfChanged;
-
-      const flush = () => {
-        const flags = { ...pendingChartSyncFlags };
-        pendingChartSyncFlags = { symbolChanged: false, tfChanged: false };
-
-        const visibleCount = getVisiblePaneCountForLayout(state.chartLayout);
-        for (let i = 0; i < visibleCount; i++) {
-          applySymbolAndIntervalToPaneInstance(i, flags);
-        }
-
-        if (dmFixedWindow && !dmFixedWindow.closed) {
-          const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-          try {
-            dmFixedWindow.location.href = buildDmChartUrl(activePane.symbol, activePane.tf);
-          } catch {}
-        }
-      };
 
       if (chartSyncDebounceTimer) {
         clearTimeout(chartSyncDebounceTimer);
@@ -3102,915 +3295,360 @@
       }
 
       if (immediate) {
-        flush();
+        flushPendingChartPaneUpdates();
       } else {
-        chartSyncDebounceTimer = setTimeout(flush, SYMBOL_SWITCH_DEBOUNCE_MS);
+        chartSyncDebounceTimer = setTimeout(() => {
+          chartSyncDebounceTimer = null;
+          flushPendingChartPaneUpdates();
+        }, SYMBOL_SWITCH_DEBOUNCE_MS);
       }
     }
 
-    function bindChartPostMessageListener() {
-      window.addEventListener('message', (event) => {
-        const data = event.data;
-        if (!data || typeof data !== 'object') return;
-
-        let matchedPaneIdx = -1;
-        for (let i = 0; i < 4; i++) {
-          const frame = document.getElementById(`dmcharts-frame-${i}`);
-          if (frame && frame.contentWindow === event.source) {
-            matchedPaneIdx = i;
-            break;
-          }
-        }
-        if (matchedPaneIdx === -1) return;
-
-        const eventType = data.type || data.name || data.event || '';
-        const newInterval =
-          data.interval ||
-          data.resolution ||
-          data.tf ||
-          data.data?.interval ||
-          data.data?.resolution ||
-          (eventType === 'onIntervalChanged' ? data.value : null);
-
-        if (
-          newInterval &&
-          (
-            eventType === 'INTERVAL_CHANGED' ||
-            eventType === 'onIntervalChanged' ||
-            eventType === 'tv-interval-changed' ||
-            eventType === 'resolution-changed' ||
-            String(eventType).toLowerCase().includes('interval') ||
-            String(eventType).toLowerCase().includes('resolution')
-          )
-        ) {
-          handlePaneIntervalChanged(matchedPaneIdx, newInterval);
-        }
-      });
-    }
-
-    function getVisiblePaneCountForLayout(layout) {
-      if (layout === 'cols-2' || layout === 'rows-2') return 2;
-      if (layout === 'cve-3') return 3;
-      if (layout === 'grid-2x2') return 4;
-      return 1;
-    }
-
-    function openPaneTimeframeSelector(idx, event) {
-      if (event) event.stopPropagation();
-      activateChartPane(idx);
-      const pane = state.chartPanes[idx];
-      if (pane && pane.role && ['E', 'V', 'C'].includes(pane.role)) {
-        state.tfEditorTab = pane.role;
-      }
-      toggleTfEditorPopover(event);
-    }
-
-    function ensurePersistentChartPanesDOM() {
-      const grid = document.getElementById('multi-chart-grid');
-      if (!grid) return;
-
-      for (let idx = 0; idx < 4; idx++) {
-        if (document.getElementById(`chart-pane-${idx}`)) continue;
-
-        const pane = state.chartPanes[idx];
-        const dmSym = formatDmSymbol(pane.symbol);
-        const slot = document.createElement('div');
-        slot.id = `chart-pane-${idx}`;
-        slot.onclick = () => activateChartPane(idx);
-        slot.className = 'relative min-w-0 min-h-0 w-full h-full flex flex-col bg-ziks-bg overflow-hidden transition-colors border border-[#1e2433]';
-
-        slot.innerHTML = `
-          <div id="pane-header-${idx}" class="h-[22px] px-2 bg-ziks-panel/95 border-b border-[#252d40] flex items-center justify-between text-[10px] font-mono shrink-0 cursor-pointer">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <span id="pane-role-badge-${idx}" class="hidden px-1 py-0.2 rounded-[2px] border text-[9px] font-bold"></span>
-              <span id="pane-sym-label-${idx}" class="font-bold text-white truncate">${dmSym}</span>
-              <button
-                type="button"
-                id="pane-tf-badge-${idx}"
-                onclick="openPaneTimeframeSelector(${idx}, event)"
-                title="Change Pane Timeframe"
-                class="px-1.5 py-0.2 rounded-[2px] bg-ziks-bg hover:bg-[#2962ff]/20 border border-[#2a3246] hover:border-[#2962ff] text-[#699bff] hover:text-white font-bold transition cursor-pointer"
-              >${pane.tf}</button>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <span id="pane-active-dot-${idx}" class="hidden w-1.5 h-1.5 rounded-full bg-[#2962ff]"></span>
-              <span class="text-[9px] text-ziks-muted">#${idx + 1}</span>
-            </div>
-          </div>
-          <div class="flex-1 min-w-0 min-h-0 relative w-full h-full bg-ziks-bg">
-            <iframe
-              id="dmcharts-frame-${idx}"
-              title="DM Charts Pane ${idx + 1}"
-              class="w-full h-full border-0 block bg-ziks-bg"
-              loading="eager"
-            ></iframe>
-          </div>
-        `;
-        grid.appendChild(slot);
-      }
-    }
-
-    function updatePaneHeaderDOM(idx) {
-      const slot = document.getElementById(`chart-pane-${idx}`);
-      const pane = state.chartPanes[idx];
-      if (!slot || !pane) return;
-
-      const isActive = idx === state.activePaneIndex;
-      const dmSym = formatDmSymbol(pane.symbol);
-
-      const symEl = document.getElementById(`pane-sym-label-${idx}`);
-      const tfEl = document.getElementById(`pane-tf-badge-${idx}`);
-      const roleEl = document.getElementById(`pane-role-badge-${idx}`);
-      const dotEl = document.getElementById(`pane-active-dot-${idx}`);
-
-      if (symEl) symEl.textContent = dmSym;
-      if (tfEl) tfEl.textContent = pane.tf;
-      if (dotEl) dotEl.classList.toggle('hidden', !isActive);
-
-      if (roleEl) {
-        if (pane.role) {
-          roleEl.classList.remove('hidden');
-          roleEl.textContent = pane.role;
-          roleEl.className = pane.role === 'C'
-            ? 'px-1 py-0.2 rounded-[2px] border text-[9px] font-bold bg-amber-500/20 text-amber-300 border-amber-500/40'
-            : pane.role === 'V'
-              ? 'px-1 py-0.2 rounded-[2px] border text-[9px] font-bold bg-[#2962ff]/20 text-[#699bff] border-[#2962ff]/40'
-              : 'px-1 py-0.2 rounded-[2px] border text-[9px] font-bold bg-[#089981]/20 text-[#34d399] border-[#089981]/40';
-        } else {
-          roleEl.classList.add('hidden');
-        }
-      }
-
-      if (state.chartLayout !== 'single' && isActive) {
-        slot.classList.add('border-[#2962ff]');
-        slot.classList.remove('border-[#1e2433]');
-      } else {
-        slot.classList.remove('border-[#2962ff]');
-        slot.classList.add('border-[#1e2433]');
-      }
-    }
-
-    function updateAllPaneHeadersDOM() {
-      for (let i = 0; i < 4; i++) {
-        updatePaneHeaderDOM(i);
-      }
-    }
-
-    function syncMultiChartPanes({ symbolChanged = false, tfChanged = false, immediate = false } = {}) {
-      const grid = document.getElementById('multi-chart-grid');
-      if (!grid) return;
-
-      ensurePersistentChartPanesDOM();
-
-      const layout = state.chartLayout;
-      const visibleCount = getVisiblePaneCountForLayout(layout);
-
-      if (layout === 'cols-2') {
-        grid.className = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-2 grid-rows-1 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
-      } else if (layout === 'rows-2') {
-        grid.className = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 grid-rows-2 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
-      } else if (layout === 'cve-3') {
-        grid.className = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 lg:grid-cols-2 grid-rows-3 lg:grid-rows-2 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
-      } else if (layout === 'grid-2x2') {
-        grid.className = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 md:grid-cols-2 grid-rows-4 md:grid-rows-2 gap-[2px] bg-[#2e384f] p-[1px] overflow-hidden';
-      } else {
-        grid.className = 'flex-1 min-w-0 min-h-0 w-full h-full grid grid-cols-1 grid-rows-1 bg-[#2e384f] p-[1px] overflow-hidden';
-      }
-
-      for (let idx = 0; idx < 4; idx++) {
-        const slot = document.getElementById(`chart-pane-${idx}`);
-        const header = document.getElementById(`pane-header-${idx}`);
-        if (!slot) continue;
-
-        if (idx >= visibleCount) {
-          slot.classList.add('hidden');
-          slot.style.gridRow = '';
-          slot.style.gridColumn = '';
-          continue;
-        }
-
-        slot.classList.remove('hidden');
-
-        if (layout === 'cve-3' && idx === 0) {
-          slot.style.gridRow = 'span 2 / span 2';
-        } else {
-          slot.style.gridRow = '';
-        }
-
-        if (header) {
-          header.classList.toggle('hidden', layout === 'single');
-        }
-
-        updatePaneHeaderDOM(idx);
-      }
-
-      scheduleChartInstancesUpdate({ symbolChanged, tfChanged, immediate });
-    }
-
-    function activateChartPane(idx) {
-      if (state.activePaneIndex === idx) return;
-      state.activePaneIndex = idx;
-      const pane = state.chartPanes[idx];
-      if (pane) {
-        state.selectedSymbol = pane.symbol;
-        updateGlobalAssetTypeHint(pane.symbol);
-        if (pane.role && ['E', 'V', 'C'].includes(pane.role)) {
-          state.activeEvcRole = pane.role;
-        }
-      }
-      updateAllPaneHeadersDOM();
-      syncHorizonHeaderUI();
-      updateTopHeaderSymbolInfo();
-    }
-
-    function toggleLayoutPopover(e) {
-      if (e) e.stopPropagation();
-      document.getElementById('tf-editor-popover').classList.add('hidden');
-      const pop = document.getElementById('layout-setup-popover');
-      pop.classList.toggle('hidden');
-      syncLayoutSetupUI();
-    }
-
-    function syncLayoutSetupUI() {
-      ['single', 'cols-2', 'rows-2', 'cve-3', 'grid-2x2'].forEach((l) => {
-        const btn = document.getElementById(`layout-opt-${l}`);
-        if (!btn) return;
-        const active = state.chartLayout === l;
-        btn.className = active
-          ? 'layout-opt-btn p-1.5 rounded-[3px] border border-[#2962ff] bg-[#2962ff]/20 text-white flex flex-col items-center gap-1 cursor-pointer'
-          : 'layout-opt-btn p-1.5 rounded-[3px] border border-ziks-border bg-ziks-bg hover:bg-ziks-hover text-ziks-muted hover:text-white flex flex-col items-center gap-1 cursor-pointer';
-      });
-
-      const symChk = document.getElementById('sync-symbol-toggle');
-      const tfChk = document.getElementById('sync-tf-toggle');
-      const hzChk = document.getElementById('sync-horizon-toggle');
-      if (symChk) symChk.checked = state.syncSymbol;
-      if (tfChk) tfChk.checked = state.syncTimeframe;
-      if (hzChk) hzChk.checked = state.horizonSync;
-    }
-
-    function setChartLayout(layout) {
-      state.chartLayout = layout;
-      if (state.activePaneIndex >= getVisiblePaneCountForLayout(layout)) {
-        state.activePaneIndex = 0;
-      }
-
-      if (layout === 'single') {
-        const hObj = state.horizons[state.activeHorizon];
-        state.chartPanes[0].symbol = state.selectedSymbol;
-        state.chartPanes[0].tf = hObj[state.activeEvcRole.toLowerCase()];
-        state.chartPanes[0].role = state.activeEvcRole;
-      } else {
-        if (state.syncSymbol) {
-          state.chartPanes.forEach((p) => { p.symbol = state.selectedSymbol; });
-        }
-        syncChartPanesStateFromHorizon(false);
-      }
-
-      syncLayoutSetupUI();
-      syncHorizonHeaderUI();
-      syncMultiChartPanes({ symbolChanged: true, tfChanged: true, immediate: true });
-      persistCurrentUserData();
-    }
-
-    function toggleSyncOption(type, enabled) {
-      if (type === 'symbol') {
-        state.syncSymbol = enabled;
-        if (enabled) {
-          state.chartPanes.forEach((p) => { p.symbol = state.selectedSymbol; });
-          updateAllPaneHeadersDOM();
-          syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: true });
-        }
-      } else if (type === 'timeframe') {
-        state.syncTimeframe = enabled;
-        if (enabled) {
-          state.horizonSync = false;
-          const activeTf = state.chartPanes[state.activePaneIndex]?.tf || '15m';
-          state.chartPanes.forEach((p) => { p.tf = activeTf; p.role = null; });
-          updateAllPaneHeadersDOM();
-          syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
-        }
-      } else if (type === 'horizon') {
-        state.horizonSync = enabled;
-        if (enabled) {
-          state.syncTimeframe = false;
-          syncChartPanesStateFromHorizon(false);
-          updateAllPaneHeadersDOM();
-          syncMultiChartPanes({ symbolChanged: false, tfChanged: true, immediate: true });
-        }
-      }
-      syncLayoutSetupUI();
-      syncHorizonHeaderUI();
-      persistCurrentUserData();
-    }
-
-    function selectAssetForChart(symbol, switchMobileToChart = false) {
+    function selectAssetForChart(symbol, tvSymbolOverride = null) {
       if (!symbol) return;
-      const normSym = normalizeTerminalSymbol(symbol);
-      state.selectedSymbol = normSym;
-      updateGlobalAssetTypeHint(normSym);
+      const cleanSym = normalizeTerminalSymbol(symbol);
+      updateGlobalAssetTypeHint(cleanSym);
 
-      if (state.chartLayout === 'single' || state.syncSymbol) {
-        state.chartPanes.forEach((p) => { p.symbol = normSym; });
-      } else {
-        const pane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-        pane.symbol = normSym;
+      if (tvSymbolOverride) {
+        BEST_VENUE_BY_SYMBOL.set(cleanSym, tvSymbolOverride);
       }
 
-      updateTopHeaderSymbolInfo();
+      state.selectedSymbol = cleanSym;
+
+      if (state.syncSymbol) {
+        state.chartPanes.forEach((p) => { p.symbol = cleanSym; });
+      } else {
+        const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
+        activePane.symbol = cleanSym;
+      }
+
       updateAllPaneHeadersDOM();
       syncMultiChartPanes({ symbolChanged: true, tfChanged: false, immediate: false });
-      renderScreener();
-      renderProWatchlistUI();
-      persistCurrentUserData();
 
-      if (switchMobileToChart && window.innerWidth < 1024) {
-        switchMobileView('chart');
+      if (dmFixedWindow && !dmFixedWindow.closed) {
+        try {
+          const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
+          dmFixedWindow.location.href = buildDmChartUrl(cleanSym, activePane.tf);
+        } catch {}
       }
+
+      updateTopHeaderSymbolInfo();
+      renderProWatchlistUI();
+      renderScreener();
+      persistCurrentUserData();
     }
 
     function openFixedDmWindow() {
       const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
       const url = buildDmChartUrl(activePane.symbol, activePane.tf);
-      if (!dmFixedWindow || dmFixedWindow.closed) {
-        dmFixedWindow = window.open(
-          url,
-          'ChawiesFixedDmChartsWindow',
-          'width=1280,height=820,menubar=no,toolbar=no,location=yes,status=no,resizable=yes,scrollbars=yes'
-        );
-      } else {
-        dmFixedWindow.location.href = url;
-        dmFixedWindow.focus();
+      if (dmFixedWindow && !dmFixedWindow.closed) {
+        try {
+          dmFixedWindow.location.href = url;
+          dmFixedWindow.focus();
+          return;
+        } catch {}
+      }
+      dmFixedWindow = window.open(
+        url,
+        'CHAWIES_DMCHARTS_POPOUT',
+        'width=1280,height=820,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=no'
+      );
+      if (!dmFixedWindow) {
+        showToast('Pop-up blocked by browser. Allow pop-ups for DM Charts window.', 'warn');
       }
     }
 
     function copySelectedDmSymbol() {
-      const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-      const dmSym = formatDmSymbol(activePane.symbol);
+      const dmSym = formatDmSymbol(state.selectedSymbol);
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(dmSym).then(() => {
-          showToast(`${dmSym} copied to clipboard.`, 'success');
+          showToast(`Copied ${dmSym}`, 'success');
         }).catch(() => {});
       }
     }
 
-    function updateTopHeaderSymbolInfo() {
-      const activePane = state.chartPanes[state.activePaneIndex] || state.chartPanes[0];
-      const sym = activePane ? activePane.symbol : state.selectedSymbol;
-      const asset = findAssetEverywhere(sym);
-
-      document.getElementById('header-active-symbol').textContent = displayPairName(sym);
-      const priceEl = document.getElementById('header-active-price');
-      const chgEl = document.getElementById('header-active-chg');
-
-      if (asset && asset.price > 0) {
-        priceEl.textContent = formatPrice(asset.price);
-        const chg24 = asset.open24h > 0 ? ((asset.price - asset.open24h) / asset.open24h) * 100 : 0;
-        const pos = chg24 >= 0;
-        chgEl.textContent = `${pos ? '+' : ''}${chg24.toFixed(2)}%`;
-        chgEl.className = `font-mono text-[11px] font-semibold tabular-nums ${pos ? 'text-ziks-bull' : 'text-ziks-bear'}`;
-      } else {
-        priceEl.textContent = '—';
-        chgEl.textContent = '—';
-      }
-    }
-
-    function updateBottomStatusBar() {
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-      const profile = getActiveMarketProfile();
-      const activeCount = countActiveProfileFilters(profile);
-
-      let sourceLabel = state.universe;
-      if (state.universe === 'TOKEN') sourceLabel = 'TOKENIZED';
-      else if (state.universe === 'CFD') sourceLabel = 'FOREX';
-      else if (state.universe.startsWith('CUSTOM:')) {
-        const cs = state.customScreeners.find((c) => c.id === state.universe);
-        sourceLabel = cs ? cs.name.toUpperCase() : 'CUSTOM';
-      }
-
-      const filterText = !profile.enabled
-        ? 'FILTERS OFF (ALL PAIRS)'
-        : activeCount > 0
-          ? `${activeCount} ACTIVE FILTERS (ADR_V)`
-          : 'FILTERS ON (ALL PAIRS)';
-
-      const summaryEl = document.getElementById('status-model-summary');
-      if (summaryEl) {
-        summaryEl.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${sourceLabel} · ${filterText}`;
-      }
-
-      const badge = document.getElementById('status-active-filter-badge');
-      if (badge) {
-        if (profile.enabled && activeCount > 0) {
-          badge.classList.remove('hidden');
-          badge.textContent = `${activeCount} FILTERS`;
-        } else {
-          badge.classList.add('hidden');
-        }
-      }
-    }
-
     // =========================================================================
-    // 7. GLOBAL SYMBOL SEARCH BAR (TOP HEADER)
+    // 7. WATCHLIST MANAGEMENT
     // =========================================================================
-    function bindGlobalSymbolSearch() {
-      const input = document.getElementById('global-symbol-search');
-      const dropdown = document.getElementById('global-search-dropdown');
-
-      const renderResults = (rawQuery) => {
-        const q = rawQuery.trim().toUpperCase();
-        if (!q) {
-          dropdown.classList.add('hidden');
-          return;
-        }
-
-        const poolMap = new Map();
-        ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((u) => {
-          (state.cache[u] || []).forEach((item) => {
-            poolMap.set(item.symbol, {
-              symbol: item.symbol,
-              label: displayPairName(item.symbol),
-              market: u,
-              price: item.price,
-              tv: formatDmSymbol(item.symbol)
-            });
-          });
-        });
-
-        CFD_CATALOG.forEach((c) => {
-          if (!poolMap.has(c.symbol)) {
-            poolMap.set(c.symbol, { symbol: c.symbol, label: c.symbol, market: 'CFD', price: 0, tv: c.tv });
-          }
-        });
-        US_STOCKS_CATALOG.forEach((s) => {
-          if (!poolMap.has(s)) {
-            poolMap.set(s, { symbol: s, label: s, market: 'STOCKS', price: 0, tv: resolveStockChartSymbol(s) });
-          }
-        });
-        Object.entries(TOKENIZED_CATALOG).forEach(([k, tv]) => {
-          const sym = `${k}-USDT`;
-          if (!poolMap.has(sym)) {
-            poolMap.set(sym, { symbol: sym, label: `${k}/USDT`, market: 'TOKEN', price: 0, tv });
-          }
-        });
-
-        const matches = Array.from(poolMap.values())
-          .filter((x) => x.symbol.includes(q) || x.label.includes(q) || x.tv.includes(q))
-          .slice(0, 14);
-
-        let html = '';
-        if (matches.length === 0) {
-          const directSym = normalizeTerminalSymbol(q);
-          html = `
-            <button type="button" onclick="pickGlobalSearchSymbol('${directSym}')" class="w-full px-3 py-2 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between text-xs cursor-pointer">
-              <div>
-                <div class="font-mono font-bold text-white">${directSym}</div>
-                <div class="text-[10px] text-ziks-muted">${formatDmSymbol(directSym)} · Direct Open</div>
-              </div>
-              <span class="font-mono text-[10px] text-[#699bff]">OPEN ↵</span>
-            </button>
-          `;
-        } else {
-          html = matches.map((m) => `
-            <button type="button" onclick="pickGlobalSearchSymbol('${m.symbol}')" class="w-full px-3 py-1.5 text-left hover:bg-ziks-hover flex items-center justify-between text-xs cursor-pointer">
-              <div class="min-w-0">
-                <div class="font-mono font-bold text-white truncate">${m.label}</div>
-                <div class="text-[10px] text-ziks-muted truncate">${m.tv}</div>
-              </div>
-              <div class="text-right shrink-0">
-                <div class="font-mono text-[11px] text-ziks-text">${m.price > 0 ? formatPrice(m.price) : '—'}</div>
-                <div class="text-[9px] font-mono text-[#699bff]">${m.market}</div>
-              </div>
-            </button>
-          `).join('');
-        }
-
-        dropdown.innerHTML = html;
-        dropdown.classList.remove('hidden');
-      };
-
-      input.addEventListener('input', () => renderResults(input.value));
-      input.addEventListener('focus', () => {
-        if (input.value.trim()) renderResults(input.value);
-      });
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          const val = input.value.trim().toUpperCase();
-          if (val) {
-            pickGlobalSearchSymbol(normalizeTerminalSymbol(val));
-          }
-        } else if (e.key === 'Escape') {
-          dropdown.classList.add('hidden');
-          input.blur();
-        }
-      });
-    }
-
-    function pickGlobalSearchSymbol(sym) {
-      const input = document.getElementById('global-symbol-search');
-      const dropdown = document.getElementById('global-search-dropdown');
-      input.value = '';
-      dropdown.classList.add('hidden');
-      selectAssetForChart(sym, true);
-    }
-
-    // =========================================================================
-    // 8. WATCHLIST MANAGEMENT
-    // =========================================================================
-    function getActiveProWatchlist() {
+    function getActiveWatchlist() {
       let wl = state.proWatchlists.find((w) => w.id === state.activeProWatchlistId);
       if (!wl) {
-        if (state.proWatchlists.length === 0) {
-          const def = createDefaultWatchlists();
-          state.proWatchlists = def.watchlists;
-          state.activeProWatchlistId = def.activeWatchlistId;
-        }
         wl = state.proWatchlists[0];
-        state.activeProWatchlistId = wl.id;
+        if (wl) state.activeProWatchlistId = wl.id;
       }
       return wl;
     }
 
-    function isSymbolInActiveWatchlist(symbol) {
-      const wl = getActiveProWatchlist();
-      return wl.items.some((item) => item.type === 'symbol' && item.symbol === symbol);
-    }
+    function findAssetEverywhere(symbol) {
+      if (!symbol) return null;
+      const norm = normalizeTerminalSymbol(symbol);
+      const rawUpper = String(symbol).toUpperCase().trim();
 
-    function toggleWatchlist(symbol, event) {
-      if (event) event.stopPropagation();
-      const normSym = normalizeTerminalSymbol(symbol);
-      const wl = getActiveProWatchlist();
-      const idx = wl.items.findIndex((item) => item.type === 'symbol' && item.symbol === normSym);
-      if (idx > -1) {
-        wl.items.splice(idx, 1);
-        showToast(`${displayPairName(normSym)} removed from ${wl.name}.`, 'info');
-      } else {
-        wl.items.push({ type: 'symbol', symbol: normSym });
-        showToast(`${displayPairName(normSym)} added to ${wl.name}.`, 'success');
+      for (const uniKey of ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS']) {
+        const list = state.cache[uniKey] || [];
+        const match = list.find((a) => a.symbol === norm || a.symbol === rawUpper || a.base === rawUpper);
+        if (match) return match;
       }
-      persistCurrentUserData();
-      renderProWatchlistUI();
-      renderScreener();
-      if (wsConn && wsConn.readyState === WebSocket.OPEN) {
-        subscribeActiveUniverseWs();
+
+      const cfd = CFD_CATALOG.find((c) => c.symbol === norm || c.symbol === rawUpper);
+      if (cfd) {
+        return {
+          symbol: cfd.symbol,
+          base: cfd.symbol,
+          market: 'CFD',
+          bestExchange: cfd.tv.split(':')[0],
+          tvSymbol: cfd.tv,
+          price: 0,
+          open24h: 0,
+          vol24Usd: 0,
+          avg7dVolM: 0,
+          adrV21: 0.6
+        };
       }
-    }
 
-    function removeSymbolFromActiveWatchlist(symbol, event) {
-      if (event) event.stopPropagation();
-      const wl = getActiveProWatchlist();
-      wl.items = wl.items.filter((item) => !(item.type === 'symbol' && item.symbol === symbol));
-      persistCurrentUserData();
-      renderProWatchlistUI();
-      renderScreener();
-    }
-
-    function toggleSectionCollapse(sectionId, event) {
-      if (event) event.stopPropagation();
-      const wl = getActiveProWatchlist();
-      const sec = wl.items.find((item) => item.type === 'section' && item.id === sectionId);
-      if (sec) {
-        sec.collapsed = !sec.collapsed;
-        persistCurrentUserData();
-        renderProWatchlistUI();
+      if (US_STOCK_SET.has(norm) || US_STOCK_SET.has(rawUpper)) {
+        const sym = US_STOCK_SET.has(norm) ? norm : rawUpper;
+        const tvSym = resolveStockChartSymbol(sym);
+        return {
+          symbol: sym,
+          base: sym,
+          market: 'STOCKS',
+          bestExchange: tvSym.split(':')[0],
+          tvSymbol: tvSym,
+          price: 0,
+          open24h: 0,
+          vol24Usd: 0,
+          avg7dVolM: 0,
+          adrV21: 2.2
+        };
       }
+
+      return null;
     }
 
-    function removeSectionFromWatchlist(sectionId, event) {
-      if (event) event.stopPropagation();
-      const wl = getActiveProWatchlist();
-      wl.items = wl.items.filter((item) => !(item.type === 'section' && item.id === sectionId));
-      persistCurrentUserData();
-      renderProWatchlistUI();
+    function formatDisplayPairName(symbol) {
+      const upper = String(symbol || '').toUpperCase();
+      if (upper.endsWith('-USDT')) return `${upper.slice(0, -5)}/USDT`;
+      return upper;
     }
 
     function renderProWatchlistUI() {
-      const wl = getActiveProWatchlist();
-      const titleEl = document.getElementById('active-watchlist-title');
-      const countEl = document.getElementById('watchlist-item-count');
-      const container = document.getElementById('watchlist-items-container');
+      const wl = getActiveWatchlist();
+      if (!wl) return;
+
+      document.getElementById('active-watchlist-title').textContent = wl.name;
+
       const savedContainer = document.getElementById('watchlist-saved-lists');
+      savedContainer.innerHTML = state.proWatchlists.map((list) => {
+        const isAct = list.id === wl.id;
+        return `
+          <button type="button" data-switch-wl="${list.id}" class="w-full px-2.5 py-1 text-left flex items-center justify-between hover:bg-ziks-hover transition cursor-pointer ${isAct ? 'text-[#699bff] font-bold' : 'text-ziks-text'}">
+            <span class="truncate">${list.name}</span>
+            ${isAct ? '<span class="text-[#089981] font-bold">✓</span>' : ''}
+          </button>
+        `;
+      }).join('');
 
-      if (!wl || !container) return;
-      titleEl.textContent = wl.name;
+      const container = document.getElementById('watchlist-items-container');
+      let symbolCount = 0;
+      let isCurrentSectionCollapsed = false;
 
-      const symbolCount = wl.items.filter((i) => i.type === 'symbol').length;
-      countEl.textContent = `${symbolCount}`;
-
-      if (savedContainer) {
-        savedContainer.innerHTML = state.proWatchlists.map((list) => {
-          const isCur = list.id === wl.id;
-          const cnt = list.items.filter((i) => i.type === 'symbol').length;
-          return `
-            <button
-              type="button"
-              onclick="switchProWatchlist('${list.id}')"
-              class="w-full px-2.5 py-1 text-left flex items-center justify-between hover:bg-ziks-hover transition cursor-pointer ${isCur ? 'text-[#699bff] font-bold bg-[#2962ff]/10' : 'text-ziks-text'}"
-            >
-              <span class="truncate pr-2">${escapeHtml(list.name)}</span>
-              <span class="font-mono text-[9px] text-ziks-muted">${cnt}</span>
-            </button>
-          `;
-        }).join('');
-      }
-
-      if (wl.items.length === 0) {
+      if (!wl.items || wl.items.length === 0) {
+        document.getElementById('watchlist-item-count').textContent = '0';
         container.innerHTML = `
-          <div class="p-4 text-center space-y-1.5">
-            <div class="text-[11px] text-ziks-muted">Watchlist is empty</div>
-            <button type="button" onclick="openWlSlideoutDrawer()" class="px-2.5 py-1 rounded-[3px] bg-[#2962ff] hover:bg-[#1e53e5] text-white text-[10px] font-semibold transition cursor-pointer">
-              + Add Symbol
-            </button>
+          <div class="p-4 text-center text-[11px] text-ziks-muted">
+            Watchlist is empty.<br/>Click <span class="text-white font-bold">+</span> to add symbols.
           </div>
         `;
         return;
       }
 
-      let currentSectionCollapsed = false;
       const rowsHtml = [];
 
-      wl.items.forEach((item) => {
+      wl.items.forEach((item, idx) => {
         if (item.type === 'section') {
-          currentSectionCollapsed = !!item.collapsed;
+          isCurrentSectionCollapsed = !!item.collapsed;
           rowsHtml.push(`
-            <div
-              onclick="toggleSectionCollapse('${item.id}', event)"
-              class="group px-2 py-1 bg-ziks-bg/90 hover:bg-ziks-hover flex items-center justify-between cursor-pointer select-none"
-            >
+            <div data-wl-section-idx="${idx}" class="group px-2 py-1 bg-ziks-bg/90 hover:bg-ziks-hover flex items-center justify-between cursor-pointer select-none">
               <div class="flex items-center gap-1 min-w-0">
-                <span class="text-[9px] text-ziks-muted font-mono">${item.collapsed ? '▸' : '▾'}</span>
-                <span class="text-[10px] font-bold uppercase tracking-wider text-ziks-muted group-hover:text-white truncate">${escapeHtml(item.title)}</span>
+                <span class="text-[9px] text-ziks-muted w-3 text-center">${isCurrentSectionCollapsed ? '▸' : '▾'}</span>
+                <span class="text-[9px] font-bold uppercase tracking-wider text-ziks-muted truncate">${item.title}</span>
               </div>
-              <button
-                type="button"
-                onclick="removeSectionFromWatchlist('${item.id}', event)"
-                title="Remove Section"
-                class="opacity-0 group-hover:opacity-100 text-[10px] text-ziks-muted hover:text-[#f23645] px-1 transition cursor-pointer"
-              >
-                ✕
-              </button>
+              <button type="button" data-del-wl-idx="${idx}" title="Remove Section" class="opacity-0 group-hover:opacity-100 text-[10px] text-ziks-muted hover:text-[#f23645] px-1 transition cursor-pointer">✕</button>
             </div>
           `);
           return;
         }
 
-        if (currentSectionCollapsed) return;
+        if (item.type === 'symbol') {
+          symbolCount++;
+          if (isCurrentSectionCollapsed) return;
 
-        const sym = item.symbol;
-        const asset = findAssetEverywhere(sym);
-        const isSelected = state.selectedSymbol === sym;
-        const priceStr = asset && asset.price > 0 ? formatPrice(asset.price) : '—';
-        const chgPct = asset && asset.open24h > 0 ? ((asset.price - asset.open24h) / asset.open24h) * 100 : 0;
-        const chgStr = asset && asset.price > 0 ? `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%` : '—';
-        const chgColor = chgPct >= 0 ? 'text-ziks-bull' : 'text-ziks-bear';
-        const volStr = asset && asset.vol24Usd > 0 ? formatCompactVol(asset.vol24Usd) : '—';
+          const live = findAssetEverywhere(item.symbol);
+          const price = live ? live.price : 0;
+          const open24 = live ? live.open24h : 0;
+          const volUsd = live ? live.vol24Usd : 0;
+          const chgPct = price > 0 && open24 > 0 ? ((price - open24) / open24) * 100 : 0;
+          const isSelected = state.selectedSymbol === item.symbol;
+          const chgCls = chgPct >= 0 ? 'text-ziks-bull' : 'text-ziks-bear';
 
-        rowsHtml.push(`
-          <div
-            data-wl-row="${sym}"
-            onclick="selectAssetForChart('${sym}', true)"
-            class="group grid grid-cols-12 items-center px-2 py-1 cursor-pointer transition text-[11px] font-mono tabular-nums ${isSelected ? 'bg-[#2962ff]/20 border-l-2 border-l-[#2962ff]' : 'hover:bg-ziks-hover'}"
-          >
-            <div class="col-span-5 flex items-center gap-1 min-w-0">
-              <span class="font-bold text-white truncate">${displayPairName(sym)}</span>
+          rowsHtml.push(`
+            <div
+              data-wl-sym="${item.symbol}"
+              class="group grid grid-cols-12 items-center px-2 py-1 text-[11px] tabular-nums cursor-pointer transition-colors ${
+                isSelected ? 'bg-[#2962ff]/18 border-l-2 border-l-[#2962ff]' : 'hover:bg-ziks-hover'
+              }"
+            >
+              <div class="col-span-5 flex items-center gap-1 min-w-0 pr-1">
+                <span class="font-mono font-semibold text-white truncate">${formatDisplayPairName(item.symbol)}</span>
+              </div>
+              <div class="col-span-3 text-right font-mono text-ziks-text truncate">
+                ${price > 0 ? formatPriceSmart(price) : '—'}
+              </div>
+              <div class="col-span-2 text-right font-mono font-semibold ${price > 0 ? chgCls : 'text-ziks-muted'}">
+                ${price > 0 ? `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%` : '—'}
+              </div>
+              <div class="col-span-2 text-right font-mono text-[10px] text-ziks-muted flex items-center justify-end gap-0.5">
+                <span class="group-hover:hidden">${volUsd > 0 ? formatCompactUsd(volUsd) : '—'}</span>
+                <button type="button" data-del-wl-idx="${idx}" title="Remove" class="hidden group-hover:inline-block text-[#f23645] hover:text-white font-bold px-0.5 cursor-pointer">✕</button>
+              </div>
             </div>
-            <div class="col-span-3 text-right text-ziks-text font-medium truncate" data-wl-price="${sym}">
-              ${priceStr}
-            </div>
-            <div class="col-span-2 text-right font-semibold ${chgColor} truncate" data-wl-chg="${sym}">
-              ${chgStr}
-            </div>
-            <div class="col-span-2 flex items-center justify-end gap-0.5 text-right text-ziks-muted text-[10px]">
-              <span class="group-hover:hidden truncate">${volStr}</span>
-              <button
-                type="button"
-                onclick="removeSymbolFromActiveWatchlist('${sym}', event)"
-                title="Remove from List"
-                class="hidden group-hover:inline-flex items-center justify-center w-4 h-4 rounded-[2px] hover:bg-[#f23645]/20 text-[#f23645] text-[10px] cursor-pointer"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        `);
+          `);
+        }
       });
 
+      document.getElementById('watchlist-item-count').textContent = String(symbolCount);
       container.innerHTML = rowsHtml.join('');
     }
 
-    function switchProWatchlist(id) {
-      state.activeProWatchlistId = id;
-      document.getElementById('watchlist-dropdown-menu').classList.add('hidden');
+    function addSymbolToActiveWatchlist(symbol, sectionIdx = '__END__') {
+      const wl = getActiveWatchlist();
+      if (!wl) return;
+      const clean = normalizeTerminalSymbol(symbol);
+
+      if (wl.items.some((i) => i.type === 'symbol' && i.symbol === clean)) {
+        showToast(`${clean} is already in ${wl.name}.`, 'info');
+        return;
+      }
+
+      const newEntry = { type: 'symbol', symbol: clean };
+
+      if (sectionIdx === '__END__' || sectionIdx === undefined || sectionIdx === null) {
+        wl.items.push(newEntry);
+      } else {
+        const sIdx = Number(sectionIdx);
+        if (!isNaN(sIdx) && sIdx >= 0 && sIdx < wl.items.length) {
+          let insertAt = sIdx + 1;
+          while (insertAt < wl.items.length && wl.items[insertAt].type !== 'section') {
+            insertAt++;
+          }
+          wl.items.splice(insertAt, 0, newEntry);
+        } else {
+          wl.items.push(newEntry);
+        }
+      }
+
       persistCurrentUserData();
       renderProWatchlistUI();
-      renderScreener();
-      if (wsConn && wsConn.readyState === WebSocket.OPEN) {
-        subscribeActiveUniverseWs();
-      }
+      showToast(`Added ${formatDisplayPairName(clean)} to ${wl.name}.`, 'success');
     }
 
-    function openWlSlideoutDrawer() {
+    function openWatchlistSearchDrawer() {
       const drawer = document.getElementById('wl-slideout-drawer');
-      const input = document.getElementById('wl-search-input');
-      const secSelect = document.getElementById('wl-target-section-select');
-
-      const wl = getActiveProWatchlist();
-      const sections = wl.items.filter((i) => i.type === 'section');
-      secSelect.innerHTML = `<option value="__END__">End of list</option>` +
-        sections.map((s) => `<option value="${s.id}">Under: ${escapeHtml(s.title)}</option>`).join('');
-
       drawer.classList.remove('closed');
       drawer.classList.add('open');
+
+      const wl = getActiveWatchlist();
+      const select = document.getElementById('wl-target-section-select');
+      const opts = ['<option value="__END__">End of list</option>'];
+      if (wl) {
+        wl.items.forEach((it, idx) => {
+          if (it.type === 'section') {
+            opts.push(`<option value="${idx}">Under: ${it.title}</option>`);
+          }
+        });
+      }
+      select.innerHTML = opts.join('');
+
+      const input = document.getElementById('wl-search-input');
       input.value = '';
-      renderWlSearchResults('');
-      setTimeout(() => input.focus(), 60);
+      renderWatchlistSearchResults('');
+      setTimeout(() => input.focus(), 40);
     }
 
-    function closeWlSlideoutDrawer() {
+    function closeWatchlistSearchDrawer() {
       const drawer = document.getElementById('wl-slideout-drawer');
       drawer.classList.remove('open');
       drawer.classList.add('closed');
     }
 
-    function addSymbolToProWatchlist(symbol) {
-      const normSym = normalizeTerminalSymbol(symbol);
-      if (!normSym) return;
-      const wl = getActiveProWatchlist();
-      const targetSecId = document.getElementById('wl-target-section-select').value;
+    function buildUnifiedSearchCatalog() {
+      const seen = new Set();
+      const out = [];
 
-      if (wl.items.some((i) => i.type === 'symbol' && i.symbol === normSym)) {
-        showToast(`${displayPairName(normSym)} is already in ${wl.name}.`, 'info');
+      const pushEntry = (symbol, sub, market, price = 0, tvSymbol = null) => {
+        const norm = normalizeTerminalSymbol(symbol);
+        if (seen.has(norm)) return;
+        seen.add(norm);
+        out.push({ symbol: norm, sub, market, price, tvSymbol });
+      };
+
+      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((mKey) => {
+        (state.cache[mKey] || []).forEach((a) => {
+          pushEntry(a.symbol, `${a.bestExchange || mKey} · ${mKey}`, mKey, a.price, a.bestTvSymbol || a.tvSymbol);
+        });
+      });
+
+      CFD_CATALOG.forEach((c) => pushEntry(c.symbol, `${c.cat} · ${c.tv}`, 'CFD', 0, c.tv));
+      US_STOCKS_CATALOG.forEach((s) => pushEntry(s, `US Equity · ${resolveStockChartSymbol(s)}`, 'STOCKS', 0, resolveStockChartSymbol(s)));
+
+      return out;
+    }
+
+    function renderWatchlistSearchResults(query) {
+      const q = String(query || '').trim().toUpperCase();
+      const container = document.getElementById('wl-search-results');
+      const catalog = buildUnifiedSearchCatalog();
+
+      const matches = q
+        ? catalog.filter((c) => c.symbol.includes(q) || c.sub.toUpperCase().includes(q)).slice(0, 45)
+        : catalog.slice(0, 35);
+
+      if (matches.length === 0 && q) {
+        const customNorm = normalizeTerminalSymbol(q);
+        container.innerHTML = `
+          <div class="p-3 text-center space-y-2">
+            <div class="text-[11px] text-ziks-muted">Add custom ticker:</div>
+            <button type="button" data-pick-search-sym="${customNorm}" class="px-3 py-1 rounded-[3px] bg-[#2962ff] text-white font-mono text-xs font-bold cursor-pointer">
+              + Add ${customNorm}
+            </button>
+          </div>
+        `;
         return;
       }
 
-      const newEntry = { type: 'symbol', symbol: normSym };
-      if (targetSecId && targetSecId !== '__END__') {
-        const secIdx = wl.items.findIndex((i) => i.type === 'section' && i.id === targetSecId);
-        if (secIdx > -1) {
-          let insertIdx = secIdx + 1;
-          while (insertIdx < wl.items.length && wl.items[insertIdx].type !== 'section') {
-            insertIdx++;
-          }
-          wl.items.splice(insertIdx, 0, newEntry);
-        } else {
-          wl.items.push(newEntry);
-        }
-      } else {
-        wl.items.push(newEntry);
-      }
-
-      persistCurrentUserData();
-      renderProWatchlistUI();
-      renderScreener();
-      renderWlSearchResults(document.getElementById('wl-search-input').value);
-      showToast(`${displayPairName(normSym)} added to ${wl.name}.`, 'success');
-    }
-
-    function renderWlSearchResults(query) {
-      const resultsEl = document.getElementById('wl-search-results');
-      const q = (query || '').trim().toUpperCase();
-      const wl = getActiveProWatchlist();
-      const existingSet = new Set(wl.items.filter((i) => i.type === 'symbol').map((i) => i.symbol));
-
-      const catalogMap = new Map();
-      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((u) => {
-        (state.cache[u] || []).forEach((item) => {
-          catalogMap.set(item.symbol, {
-            symbol: item.symbol,
-            label: displayPairName(item.symbol),
-            market: u,
-            price: item.price
-          });
-        });
-      });
-
-      CFD_CATALOG.forEach((c) => {
-        if (!catalogMap.has(c.symbol)) {
-          catalogMap.set(c.symbol, { symbol: c.symbol, label: c.symbol, market: 'CFD', price: 0 });
-        }
-      });
-      US_STOCKS_CATALOG.forEach((s) => {
-        if (!catalogMap.has(s)) {
-          catalogMap.set(s, { symbol: s, label: s, market: 'STOCKS', price: 0 });
-        }
-      });
-
-      let list = Array.from(catalogMap.values());
-      if (q) {
-        list = list.filter((item) => item.symbol.includes(q) || item.label.includes(q));
-      }
-
-      const topMatches = list.slice(0, 35);
-      let html = '';
-
-      if (q && !topMatches.some((m) => m.symbol === q || m.symbol === `${q}-USDT`)) {
-        const directSym = normalizeTerminalSymbol(q);
-        html += `
-          <div onclick="addSymbolToProWatchlist('${directSym}')" class="px-2.5 py-2 hover:bg-ziks-hover flex items-center justify-between cursor-pointer">
-            <div>
-              <div class="font-mono text-xs font-bold text-white">${directSym}</div>
-              <div class="text-[10px] text-ziks-muted">Add Custom Symbol</div>
-            </div>
-            <span class="px-2 py-0.5 rounded-[2px] bg-[#2962ff] text-white text-[10px] font-bold">+ Add</span>
+      container.innerHTML = matches.map((m) => `
+        <div data-pick-search-sym="${m.symbol}" class="px-2.5 py-1.5 hover:bg-ziks-hover flex items-center justify-between cursor-pointer transition">
+          <div>
+            <div class="font-mono text-xs font-bold text-white">${formatDisplayPairName(m.symbol)}</div>
+            <div class="text-[10px] text-ziks-muted">${m.sub}</div>
           </div>
-        `;
-      }
-
-      html += topMatches.map((item) => {
-        const added = existingSet.has(item.symbol);
-        return `
-          <div onclick="addSymbolToProWatchlist('${item.symbol}')" class="px-2.5 py-1.5 hover:bg-ziks-hover flex items-center justify-between cursor-pointer">
-            <div class="min-w-0">
-              <div class="font-mono text-xs font-bold text-white truncate">${item.label}</div>
-              <div class="text-[10px] text-ziks-muted font-mono">${item.market}${item.price > 0 ? ' · ' + formatPrice(item.price) : ''}</div>
-            </div>
-            <span class="px-1.5 py-0.5 rounded-[2px] text-[10px] font-mono font-bold ${added ? 'bg-[#089981]/20 text-[#34d399]' : 'bg-ziks-bg border border-ziks-border text-ziks-text'}">
-              ${added ? '✓ Added' : '+ Add'}
-            </span>
-          </div>
-        `;
-      }).join('');
-
-      resultsEl.innerHTML = html || `<div class="p-4 text-center text-xs text-ziks-muted">No matching symbols found.</div>`;
-    }
-
-    function exportActiveWatchlistTxt() {
-      const wl = getActiveProWatchlist();
-      const lines = [];
-      wl.items.forEach((item) => {
-        if (item.type === 'section') {
-          lines.push(`###${item.title}`);
-        } else {
-          lines.push(formatDmSymbol(item.symbol));
-        }
-      });
-      const content = lines.join('\n');
-      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${wl.name.replace(/[^a-zA-Z0-9_-]/g, '_')}.txt`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showToast(`${wl.name} exported as .txt.`, 'success');
-    }
-
-    function handleWatchlistTxtUpload(file) {
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const rawText = String(e.target?.result || '');
-        const tokens = rawText.split(/[\r\n,]+/).map((t) => t.trim()).filter(Boolean);
-        if (tokens.length === 0) {
-          showToast('No valid symbols found in file.', 'warn');
-          return;
-        }
-
-        const newItems = [];
-        tokens.forEach((tok) => {
-          if (tok.startsWith('###')) {
-            const secName = tok.replace(/^#+/, '').trim();
-            if (secName) {
-              newItems.push({ type: 'section', id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, title: secName, collapsed: false });
-            }
-          } else {
-            const norm = normalizeTerminalSymbol(tok);
-            if (norm) {
-              newItems.push({ type: 'symbol', symbol: norm });
-            }
-          }
-        });
-
-        const baseName = file.name.replace(/\.txt$/i, '').trim() || `Imported List ${state.proWatchlists.length + 1}`;
-        const newId = `wl-${Date.now()}`;
-        state.proWatchlists.push({ id: newId, name: baseName, items: newItems });
-        state.activeProWatchlistId = newId;
-        persistCurrentUserData();
-        renderProWatchlistUI();
-        renderScreener();
-        showToast(`"${baseName}" imported (${newItems.filter((i) => i.type === 'symbol').length} symbols).`, 'success');
-      };
-      reader.readAsText(file);
+          <span class="px-1.5 py-0.5 rounded-[2px] bg-[#2962ff]/20 text-[#699bff] font-mono text-[10px] font-bold">+ Add</span>
+        </div>
+      `).join('');
     }
 
     function bindProWatchlistEvents() {
-      const triggerBtn = document.getElementById('watchlist-menu-trigger');
+      const menuTrigger = document.getElementById('watchlist-menu-trigger');
       const dropdownMenu = document.getElementById('watchlist-dropdown-menu');
-      const openSearchBtn = document.getElementById('open-wl-search-btn');
-      const closeSearchBtn = document.getElementById('close-wl-search-btn');
-      const wlSearchInput = document.getElementById('wl-search-input');
-      const fileInput = document.getElementById('watchlist-file-input');
 
-      triggerBtn.addEventListener('click', (e) => {
+      menuTrigger.addEventListener('click', (e) => {
         e.stopPropagation();
         dropdownMenu.classList.toggle('hidden');
       });
 
       document.addEventListener('click', (e) => {
-        if (!dropdownMenu.contains(e.target) && e.target !== triggerBtn) {
+        if (!dropdownMenu.contains(e.target) && e.target !== menuTrigger) {
           dropdownMenu.classList.add('hidden');
         }
         const scrMenu = document.getElementById('screener-source-menu');
@@ -4028,216 +3666,401 @@
         if (layPop && !layPop.contains(e.target) && !layTrig.contains(e.target)) {
           layPop.classList.add('hidden');
         }
-        const globalSearch = document.getElementById('global-symbol-search');
-        const globalDrop = document.getElementById('global-search-dropdown');
-        if (globalDrop && !globalDrop.contains(e.target) && e.target !== globalSearch) {
-          globalDrop.classList.add('hidden');
+      });
+
+      dropdownMenu.addEventListener('click', async (e) => {
+        const switchBtn = e.target.closest('[data-switch-wl]');
+        if (switchBtn) {
+          state.activeProWatchlistId = switchBtn.dataset.switchWl;
+          dropdownMenu.classList.add('hidden');
+          persistCurrentUserData();
+          renderProWatchlistUI();
+          return;
+        }
+
+        const actionBtn = e.target.closest('[data-wl-action]');
+        if (!actionBtn) return;
+        const action = actionBtn.dataset.wlAction;
+        dropdownMenu.classList.add('hidden');
+        const wl = getActiveWatchlist();
+
+        if (action === 'rename' && wl) {
+          const newName = await openCustomDialog({
+            title: 'Rename Watchlist',
+            desc: 'Enter a new title for this watchlist:',
+            withInput: true,
+            initialValue: wl.name,
+            confirmText: 'Rename'
+          });
+          if (newName) {
+            wl.name = newName;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'add-section' && wl) {
+          const secTitle = await openCustomDialog({
+            title: 'Add Section Header',
+            desc: 'Create a folder divider (e.g. A+, SWING, SCALP):',
+            withInput: true,
+            initialValue: 'S+',
+            confirmText: 'Add Section'
+          });
+          if (secTitle) {
+            wl.items.push({
+              type: 'section',
+              id: `sec-${Date.now()}`,
+              title: secTitle.toUpperCase(),
+              collapsed: false
+            });
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'clear' && wl) {
+          const ok = await openCustomDialog({
+            title: 'Clear Watchlist',
+            desc: `Remove all symbols and sections from "${wl.name}"?`,
+            confirmText: 'Clear All',
+            danger: true
+          });
+          if (ok) {
+            wl.items = [];
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'delete' && wl) {
+          if (state.proWatchlists.length <= 1) {
+            showToast('At least one watchlist must remain.', 'warn');
+            return;
+          }
+          const ok = await openCustomDialog({
+            title: 'Delete Watchlist',
+            desc: `Permanently delete "${wl.name}"?`,
+            confirmText: 'Delete',
+            danger: true
+          });
+          if (ok) {
+            state.proWatchlists = state.proWatchlists.filter((w) => w.id !== wl.id);
+            state.activeProWatchlistId = state.proWatchlists[0].id;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'create') {
+          const listName = await openCustomDialog({
+            title: 'Create New Watchlist',
+            desc: 'Enter a name for your new watchlist:',
+            withInput: true,
+            initialValue: `Watchlist ${state.proWatchlists.length + 1}`,
+            confirmText: 'Create'
+          });
+          if (listName) {
+            const newId = `wl-${Date.now()}`;
+            state.proWatchlists.push({ id: newId, name: listName, items: [] });
+            state.activeProWatchlistId = newId;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+        } else if (action === 'upload') {
+          document.getElementById('watchlist-file-input').click();
+        } else if (action === 'export' && wl) {
+          const tokens = wl.items.map((it) => it.type === 'section' ? `###${it.title}` : formatDmSymbol(it.symbol));
+          const blob = new Blob([tokens.join(',')], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${wl.name.replace(/[^a-z0-9_-]/gi, '_')}.txt`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast(`Exported "${wl.name}.txt"`, 'success');
         }
       });
 
-      dropdownMenu.querySelectorAll('[data-wl-action]').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          const action = btn.getAttribute('data-wl-action');
-          dropdownMenu.classList.add('hidden');
-          const wl = getActiveProWatchlist();
-
-          if (action === 'rename') {
-            const nextName = await openCustomDialog({
-              title: 'Rename Watchlist',
-              desc: 'Enter a new name for this watchlist:',
-              withInput: true,
-              initialValue: wl.name,
-              confirmText: 'Save'
-            });
-            if (nextName) {
-              wl.name = nextName;
-              persistCurrentUserData();
-              renderProWatchlistUI();
-            }
-          } else if (action === 'add-section') {
-            const secTitle = await openCustomDialog({
-              title: 'Add Section Header',
-              desc: 'Enter a section title (e.g. A+ SETUPS, LONG WATCH, BREAKOUT):',
-              withInput: true,
-              initialValue: 'A+ SETUPS',
-              confirmText: 'Add'
-            });
-            if (secTitle) {
-              wl.items.unshift({
-                type: 'section',
-                id: `sec-${Date.now()}`,
-                title: secTitle,
-                collapsed: false
-              });
-              persistCurrentUserData();
-              renderProWatchlistUI();
-            }
-          } else if (action === 'clear') {
-            const ok = await openCustomDialog({
-              title: 'Clear Watchlist',
-              desc: `All symbols and sections inside "${wl.name}" will be removed. Continue?`,
-              confirmText: 'Clear',
-              danger: true
-            });
-            if (ok) {
-              wl.items = [];
-              persistCurrentUserData();
-              renderProWatchlistUI();
-              renderScreener();
-            }
-          } else if (action === 'delete') {
-            if (state.proWatchlists.length <= 1) {
-              showToast('You cannot delete the last remaining watchlist.', 'warn');
-              return;
-            }
-            const ok = await openCustomDialog({
-              title: 'Delete Watchlist',
-              desc: `"${wl.name}" will be permanently deleted. Confirm?`,
-              confirmText: 'Delete',
-              danger: true
-            });
-            if (ok) {
-              state.proWatchlists = state.proWatchlists.filter((w) => w.id !== wl.id);
-              state.activeProWatchlistId = state.proWatchlists[0].id;
-              persistCurrentUserData();
-              renderProWatchlistUI();
-              renderScreener();
-            }
-          } else if (action === 'create') {
-            const newName = await openCustomDialog({
-              title: 'Create New Watchlist',
-              desc: 'Enter a name for your new watchlist:',
-              withInput: true,
-              initialValue: `Watchlist ${state.proWatchlists.length + 1}`,
-              confirmText: 'Create'
-            });
-            if (newName) {
-              const newId = `wl-${Date.now()}`;
-              state.proWatchlists.push({ id: newId, name: newName, items: [] });
-              state.activeProWatchlistId = newId;
-              persistCurrentUserData();
-              renderProWatchlistUI();
-              renderScreener();
-            }
-          } else if (action === 'upload') {
-            fileInput.value = '';
-            fileInput.click();
-          } else if (action === 'export') {
-            exportActiveWatchlistTxt();
-          }
-        });
-      });
-
-      fileInput.addEventListener('change', (e) => {
+      document.getElementById('watchlist-file-input').addEventListener('change', (e) => {
         const file = e.target.files?.[0];
-        if (file) handleWatchlistTxtUpload(file);
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const text = String(ev.target?.result || '');
+          const parts = text.split(/[\r\n,]+/).map((s) => s.trim()).filter(Boolean);
+          const parsedItems = [];
+          for (const p of parts) {
+            if (p.startsWith('###')) {
+              const secTitle = p.replace(/^###+/, '').trim();
+              if (secTitle) parsedItems.push({ type: 'section', id: `sec-${Date.now()}-${Math.random()}`, title: secTitle, collapsed: false });
+            } else {
+              parsedItems.push({ type: 'symbol', symbol: normalizeTerminalSymbol(p) });
+            }
+          }
+          const newId = `wl-${Date.now()}`;
+          state.proWatchlists.push({ id: newId, name: file.name.replace(/\.txt$/i, ''), items: parsedItems });
+          state.activeProWatchlistId = newId;
+          persistCurrentUserData();
+          renderProWatchlistUI();
+          showToast(`Imported ${parsedItems.length} entries.`, 'success');
+        };
+        reader.readAsText(file);
+        e.target.value = '';
       });
 
-      openSearchBtn.addEventListener('click', openWlSlideoutDrawer);
-      closeSearchBtn.addEventListener('click', closeWlSlideoutDrawer);
-      wlSearchInput.addEventListener('input', (e) => renderWlSearchResults(e.target.value));
+      document.getElementById('watchlist-items-container').addEventListener('click', (e) => {
+        const wl = getActiveWatchlist();
+        if (!wl) return;
+
+        const delBtn = e.target.closest('[data-del-wl-idx]');
+        if (delBtn) {
+          e.stopPropagation();
+          const idx = Number(delBtn.dataset.delWlIdx);
+          if (!isNaN(idx) && idx >= 0 && idx < wl.items.length) {
+            wl.items.splice(idx, 1);
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+          return;
+        }
+
+        const secEl = e.target.closest('[data-wl-section-idx]');
+        if (secEl) {
+          const idx = Number(secEl.dataset.wlSectionIdx);
+          if (!isNaN(idx) && wl.items[idx]?.type === 'section') {
+            wl.items[idx].collapsed = !wl.items[idx].collapsed;
+            persistCurrentUserData();
+            renderProWatchlistUI();
+          }
+          return;
+        }
+
+        const symRow = e.target.closest('[data-wl-sym]');
+        if (symRow) {
+          selectAssetForChart(symRow.dataset.wlSym);
+        }
+      });
+
+      document.getElementById('open-wl-search-btn').addEventListener('click', openWatchlistSearchDrawer);
+      document.getElementById('close-wl-search-btn').addEventListener('click', closeWatchlistSearchDrawer);
+      document.getElementById('wl-search-input').addEventListener('input', (e) => {
+        renderWatchlistSearchResults(e.target.value);
+      });
+      document.getElementById('wl-search-results').addEventListener('click', (e) => {
+        const pick = e.target.closest('[data-pick-search-sym]');
+        if (!pick) return;
+        const secVal = document.getElementById('wl-target-section-select').value;
+        addSymbolToActiveWatchlist(pick.dataset.pickSearchSym, secVal);
+        selectAssetForChart(pick.dataset.pickSearchSym);
+        closeWatchlistSearchDrawer();
+      });
     }
 
     // =========================================================================
-    // 9. SCREENER SOURCE DROPDOWN (MARKETS + MY SCREENERS) & SYSTEM SLOTS
+    // 8. TOP GLOBAL SYMBOL SEARCH
+    // =========================================================================
+    function bindGlobalSymbolSearch() {
+      const input = document.getElementById('global-symbol-search');
+      const dropdown = document.getElementById('global-search-dropdown');
+
+      const renderGlobalDropdown = (qRaw) => {
+        const q = String(qRaw || '').trim().toUpperCase();
+        const catalog = buildUnifiedSearchCatalog();
+        const matches = q
+          ? catalog.filter((c) => c.symbol.includes(q) || c.sub.toUpperCase().includes(q)).slice(0, 30)
+          : catalog.slice(0, 20);
+
+        if (matches.length === 0 && q) {
+          const customSym = normalizeTerminalSymbol(q);
+          dropdown.innerHTML = `
+            <div data-global-pick="${customSym}" class="px-3 py-2 hover:bg-ziks-hover flex items-center justify-between cursor-pointer">
+              <div>
+                <div class="font-mono text-xs font-bold text-white">${customSym}</div>
+                <div class="text-[10px] text-ziks-muted">Open on DM Charts (${formatDmSymbol(customSym)})</div>
+              </div>
+              <span class="text-[10px] font-mono text-[#699bff]">LOAD ↵</span>
+            </div>
+          `;
+          dropdown.classList.remove('hidden');
+          return;
+        }
+
+        dropdown.innerHTML = matches.map((m) => `
+          <div data-global-pick="${m.symbol}" class="px-3 py-1.5 hover:bg-ziks-hover flex items-center justify-between cursor-pointer">
+            <div>
+              <div class="font-mono text-xs font-bold text-white">${formatDisplayPairName(m.symbol)}</div>
+              <div class="text-[10px] text-ziks-muted">${m.sub}</div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="font-mono text-[11px] text-ziks-text">${m.price > 0 ? formatPriceSmart(m.price) : ''}</span>
+              <button type="button" data-global-add-wl="${m.symbol}" title="Add to Watchlist" class="px-1.5 py-0.5 rounded-[2px] bg-[#2962ff]/20 hover:bg-[#2962ff] text-[#699bff] hover:text-white font-mono text-[10px] font-bold cursor-pointer">+WL</button>
+            </div>
+          </div>
+        `).join('');
+        dropdown.classList.remove('hidden');
+      };
+
+      input.addEventListener('focus', () => renderGlobalDropdown(input.value));
+      input.addEventListener('input', () => renderGlobalDropdown(input.value));
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const val = input.value.trim();
+          if (val) {
+            selectAssetForChart(val);
+            dropdown.classList.add('hidden');
+            input.blur();
+          }
+        } else if (e.key === 'Escape') {
+          dropdown.classList.add('hidden');
+          input.blur();
+        }
+      });
+
+      dropdown.addEventListener('click', (e) => {
+        const addBtn = e.target.closest('[data-global-add-wl]');
+        if (addBtn) {
+          e.stopPropagation();
+          addSymbolToActiveWatchlist(addBtn.dataset.globalAddWl, '__END__');
+          return;
+        }
+        const pick = e.target.closest('[data-global-pick]');
+        if (pick) {
+          selectAssetForChart(pick.dataset.globalPick);
+          input.value = '';
+          dropdown.classList.add('hidden');
+        }
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!dropdown.contains(e.target) && e.target !== input) {
+          dropdown.classList.add('hidden');
+        }
+      });
+    }
+
+    function updateTopHeaderSymbolInfo() {
+      const symEl = document.getElementById('header-active-symbol');
+      const priceEl = document.getElementById('header-active-price');
+      const chgEl = document.getElementById('header-active-chg');
+      if (!symEl) return;
+
+      symEl.textContent = formatDisplayPairName(state.selectedSymbol);
+      const asset = findAssetEverywhere(state.selectedSymbol);
+      if (asset && asset.price > 0) {
+        priceEl.textContent = formatPriceSmart(asset.price);
+        const chg = asset.open24h > 0 ? ((asset.price - asset.open24h) / asset.open24h) * 100 : 0;
+        chgEl.textContent = `${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%`;
+        chgEl.className = `font-mono text-[11px] font-semibold tabular-nums ${chg >= 0 ? 'text-ziks-bull' : 'text-ziks-bear'}`;
+      } else {
+        priceEl.textContent = '—';
+        chgEl.textContent = '—';
+        chgEl.className = 'font-mono text-[11px] font-semibold tabular-nums text-ziks-muted';
+      }
+    }
+
+    // =========================================================================
+    // 9. SCREENER SOURCE, PRESETS (S01–S04), SYSTEM SLOTS & FILTERS DRAWER
     // =========================================================================
     function toggleScreenerSourceMenu(e) {
       if (e) e.stopPropagation();
       const menu = document.getElementById('screener-source-menu');
-      menu.classList.toggle('hidden');
-      renderCustomScreenersMenu();
+      const willOpen = menu.classList.contains('hidden');
+      menu.classList.toggle('hidden', !willOpen);
+      if (willOpen) renderCustomScreenersDropdown();
     }
 
-    function renderCustomScreenersMenu() {
+    function renderCustomScreenersDropdown() {
+      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((k) => {
+        const chk = document.getElementById(`scr-check-${k}`);
+        if (chk) chk.classList.toggle('hidden', state.universe !== k);
+      });
+
       const container = document.getElementById('custom-screeners-list');
       if (!container) return;
-      if (state.customScreeners.length === 0) {
-        container.innerHTML = `<div class="px-2.5 py-1.5 text-[10px] text-ziks-muted italic">No custom screeners yet</div>`;
+      if (!state.customScreeners.length) {
+        container.innerHTML = `<div class="px-2.5 py-1.5 text-[10px] text-ziks-muted">No custom screeners yet.</div>`;
         return;
       }
+
       container.innerHTML = state.customScreeners.map((cs) => {
         const active = state.universe === cs.id;
         return `
-          <button
-            type="button"
-            onclick="selectScreenerSource('${cs.id}')"
-            class="w-full px-2.5 py-1.5 text-left hover:bg-ziks-hover flex items-center justify-between cursor-pointer ${active ? 'text-[#699bff] font-bold bg-[#2962ff]/10' : 'text-ziks-text'}"
-          >
-            <span class="truncate pr-2">${escapeHtml(cs.name)}</span>
-            <span class="font-mono text-[9px] text-ziks-muted">${cs.symbols.length}</span>
+          <button type="button" onclick="selectScreenerSource('${cs.id}')" class="w-full px-2.5 py-1.5 text-left hover:bg-[#2962ff] hover:text-white flex items-center justify-between cursor-pointer">
+            <span class="truncate font-semibold">${cs.name} (${cs.symbols.length})</span>
+            ${active ? '<span class="text-[#089981] font-bold">✓</span>' : ''}
           </button>
         `;
       }).join('');
     }
 
     function updateScreenerSourceHeader() {
-      const labelEl = document.getElementById('active-screener-source-label');
+      const lbl = document.getElementById('active-screener-source-label');
       const customBar = document.getElementById('custom-screener-bar');
+      const labelMap = { CRYPTO: 'CRYPTO', TOKEN: 'TOKENIZED', CFD: 'FOREX', STOCKS: 'STOCKS' };
 
-      ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((m) => {
-        const chk = document.getElementById(`scr-check-${m}`);
-        if (chk) chk.classList.toggle('hidden', state.universe !== m);
-      });
-
-      if (state.universe.startsWith('CUSTOM:')) {
-        const cs = state.customScreeners.find((c) => c.id === state.universe);
-        labelEl.textContent = cs ? cs.name.toUpperCase() : 'CUSTOM';
-        customBar.classList.remove('hidden');
-      } else {
-        labelEl.textContent =
-          state.universe === 'TOKEN' ? 'TOKENIZED' :
-          state.universe === 'CFD' ? 'FOREX' : state.universe;
+      if (labelMap[state.universe]) {
+        lbl.textContent = labelMap[state.universe];
         customBar.classList.add('hidden');
+      } else {
+        const cs = state.customScreeners.find((c) => c.id === state.universe);
+        lbl.textContent = cs ? cs.name.toUpperCase() : 'CUSTOM';
+        customBar.classList.remove('hidden');
       }
-      syncFiltersDrawerUI();
-      updateBottomStatusBar();
+      renderCustomScreenersDropdown();
     }
 
     function selectScreenerSource(sourceId) {
-      document.getElementById('screener-source-menu').classList.add('hidden');
       state.universe = sourceId;
+      document.getElementById('screener-source-menu').classList.add('hidden');
       updateScreenerSourceHeader();
-      persistCurrentUserData();
+      syncFiltersDrawerUI();
+      syncSystemSlotButtonsUI();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       loadActiveUniverse(false);
     }
 
     async function createCustomScreener() {
       document.getElementById('screener-source-menu').classList.add('hidden');
       const name = await openCustomDialog({
-        title: 'Create New Custom Screener',
-        desc: 'Build a mixed multi-asset screener (Crypto + Tokenized + Forex + Stocks):',
+        title: 'New Custom Screener',
+        desc: 'Name your custom asset basket:',
         withInput: true,
         initialValue: `My Screener ${state.customScreeners.length + 1}`,
         confirmText: 'Create'
       });
       if (!name) return;
-      const newId = `CUSTOM:${Date.now()}`;
-      state.customScreeners.push({
-        id: newId,
-        name,
-        symbols: ['BTC-USDT', 'SOL-USDT', 'NVDA', 'XAUUSD']
-      });
-      state.universe = newId;
-      updateScreenerSourceHeader();
-      persistCurrentUserData();
-      invalidateScreenerMemo();
-      loadActiveUniverse(false);
-      showToast(`"${name}" created.`, 'success');
+      const newId = `cscr-${Date.now()}`;
+      state.customScreeners.push({ id: newId, name, symbols: ['BTC-USDT', 'ETH-USDT', 'NVDA', 'XAUUSD'] });
+      selectScreenerSource(newId);
+    }
+
+    function handleAddSymbolToCustomScreener(e) {
+      e.preventDefault();
+      const input = document.getElementById('custom-scr-symbol-input');
+      const val = input.value.trim().toUpperCase();
+      if (!val) return;
+      input.value = '';
+      const cs = state.customScreeners.find((c) => c.id === state.universe);
+      if (!cs) return;
+      const norm = normalizeTerminalSymbol(val);
+      if (!cs.symbols.includes(norm)) {
+        cs.symbols.push(norm);
+        persistCurrentUserData();
+        invalidateScreenerMemo();
+        loadActiveUniverse(false);
+      }
     }
 
     async function renameActiveCustomScreener() {
       const cs = state.customScreeners.find((c) => c.id === state.universe);
       if (!cs) return;
-      const nextName = await openCustomDialog({
+      const name = await openCustomDialog({
         title: 'Rename Custom Screener',
-        desc: 'Enter a new screener name:',
+        desc: 'Enter new screener title:',
         withInput: true,
         initialValue: cs.name,
         confirmText: 'Save'
       });
-      if (nextName) {
-        cs.name = nextName;
+      if (name) {
+        cs.name = name;
         updateScreenerSourceHeader();
         persistCurrentUserData();
       }
@@ -4248,52 +4071,72 @@
       if (!cs) return;
       const ok = await openCustomDialog({
         title: 'Delete Screener',
-        desc: `"${cs.name}" will be permanently deleted. Confirm?`,
+        desc: `Delete "${cs.name}"?`,
         confirmText: 'Delete',
         danger: true
       });
-      if (!ok) return;
-      state.customScreeners = state.customScreeners.filter((c) => c.id !== cs.id);
-      selectScreenerSource('CRYPTO');
-    }
-
-    function handleAddSymbolToCustomScreener(e) {
-      e.preventDefault();
-      const cs = state.customScreeners.find((c) => c.id === state.universe);
-      if (!cs) return;
-      const input = document.getElementById('custom-scr-symbol-input');
-      const raw = input.value.trim().toUpperCase();
-      if (!raw) return;
-      input.value = '';
-      const norm = normalizeTerminalSymbol(raw);
-      if (!cs.symbols.includes(norm)) {
-        cs.symbols.push(norm);
-        persistCurrentUserData();
-        invalidateScreenerMemo();
-        loadActiveUniverse(false);
-        showToast(`${displayPairName(norm)} added to ${cs.name}.`, 'success');
+      if (ok) {
+        state.customScreeners = state.customScreeners.filter((c) => c.id !== cs.id);
+        selectScreenerSource('CRYPTO');
       }
     }
 
-    function removeSymbolFromCustomScreener(sym, event) {
-      if (event) event.stopPropagation();
-      const cs = state.customScreeners.find((c) => c.id === state.universe);
-      if (!cs) return;
-      cs.symbols = cs.symbols.filter((s) => s !== sym);
-      persistCurrentUserData();
+    function toggleDirection() {
+      state.direction = state.direction === 'LONG' ? 'SHORT' : 'LONG';
+      syncDirectionButtonsUI();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
-    // SYSTEM [1] [2] [3] [4] [SAVE] [CLEAR]
-    function syncSystemSlotButtonsUI() {
-      [1, 2, 3, 4].forEach((slot) => {
-        const btn = document.getElementById(`sys-slot-${slot}`);
+    function syncDirectionButtonsUI() {
+      const btn = document.getElementById('dir-cycle-btn');
+      const dot = document.getElementById('dir-dot');
+      const lbl = document.getElementById('dir-label');
+      if (!btn || !dot || !lbl) return;
+      if (state.direction === 'LONG') {
+        lbl.textContent = 'LONG';
+        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#089981]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#089981] cursor-pointer shrink-0';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
+      } else {
+        lbl.textContent = 'SHORT';
+        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#f23645]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#f23645] cursor-pointer shrink-0';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+      }
+    }
+
+    function selectPreset(presetId) {
+      state.preset = presetId;
+      syncPresetButtonsUI();
+      invalidateScreenerMemo();
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function syncPresetButtonsUI() {
+      ['ALL', 'S01', 'S02', 'S03', 'S04'].forEach((id) => {
+        const btn = document.getElementById(`preset-${id}`);
         if (!btn) return;
-        const hasSaved = !!state.systemSlots[slot];
-        const isActive = state.activeSystemSlot === slot;
+        const active = state.preset === id;
+        if (active && id === 'S04') {
+          btn.className = 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-amber-400 text-[#0b0e14] cursor-pointer';
+        } else if (active) {
+          btn.className = 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer';
+        } else {
+          btn.className = 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white hover:bg-ziks-hover cursor-pointer';
+        }
+      });
+    }
+
+    // SYSTEM [1] [2] [3] [4] SLOTS
+    function syncSystemSlotButtonsUI() {
+      [1, 2, 3, 4].forEach((slotNum) => {
+        const btn = document.getElementById(`sys-slot-${slotNum}`);
+        if (!btn) return;
+        const hasSaved = !!state.systemSlots[slotNum];
+        const isActive = state.activeSystemSlot === slotNum;
         if (isActive) {
-          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer';
+          btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#699bff] text-white transition cursor-pointer';
         } else if (hasSaved) {
           btn.className = 'w-4 h-4 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/50 text-[#34d399] hover:text-white transition cursor-pointer';
         } else {
@@ -4303,916 +4146,668 @@
     }
 
     function saveCurrentSystemSlot() {
-      const slot = state.activeSystemSlot || 1;
-      state.activeSystemSlot = slot;
-      const profile = getActiveMarketProfile();
-      state.systemSlots[slot] = {
-        horizon: state.activeHorizon,
+      const slotNum = state.activeSystemSlot || 1;
+      state.activeSystemSlot = slotNum;
+      const prof = getActiveMarketProfile();
+      state.systemSlots[slotNum] = {
+        savedAt: Date.now(),
         direction: state.direction,
         preset: state.preset,
-        profileSnapshot: JSON.parse(JSON.stringify(profile))
+        activeHorizon: state.activeHorizon,
+        profileSnapshot: JSON.parse(JSON.stringify(prof))
       };
       syncSystemSlotButtonsUI();
       persistCurrentUserData();
-      showToast(`Active filters saved to System Slot [${slot}].`, 'success');
+      showToast(`Saved filters to SYSTEM [${slotNum}].`, 'success');
     }
 
-    function loadSystemSlot(slot) {
-      state.activeSystemSlot = slot;
-      const saved = state.systemSlots[slot];
+    function loadSystemSlot(slotNum) {
+      state.activeSystemSlot = slotNum;
+      const saved = state.systemSlots[slotNum];
       if (!saved) {
         syncSystemSlotButtonsUI();
         persistCurrentUserData();
-        showToast(`System Slot [${slot}] selected (Empty — press SAVE to store).`, 'info');
+        showToast(`SYSTEM [${slotNum}] selected. Configure filters and click SAVE.`, 'info');
         return;
-      }
-
-      if (saved.horizon && state.horizons[saved.horizon]) {
-        state.activeHorizon = saved.horizon;
       }
       if (saved.direction) state.direction = saved.direction;
       if (saved.preset) state.preset = saved.preset;
+      if (saved.activeHorizon) setActiveHorizon(saved.activeHorizon);
       if (saved.profileSnapshot) {
         const key = getActiveProfileKey();
-        state.marketProfiles[key] = JSON.parse(JSON.stringify(saved.profileSnapshot));
+        state.marketProfiles[key] = { ...getActiveMarketProfile(), ...JSON.parse(JSON.stringify(saved.profileSnapshot)) };
       }
-
-      syncHorizonHeaderUI();
       syncDirectionButtonsUI();
       syncPresetButtonsUI();
       syncSystemSlotButtonsUI();
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
-      showToast(`System Slot [${slot}] loaded.`, 'success');
+      showToast(`Loaded SYSTEM [${slotNum}].`, 'success');
     }
 
     function clearActiveSystemSlot() {
       if (state.activeSystemSlot) {
         state.systemSlots[state.activeSystemSlot] = null;
+        state.activeSystemSlot = null;
       }
-      state.activeSystemSlot = null;
-      state.preset = 'ALL';
-      resetCurrentMarketSettings(true);
-      syncPresetButtonsUI();
+      resetCurrentMarketSettings();
       syncSystemSlotButtonsUI();
       persistCurrentUserData();
-      invalidateScreenerMemo();
-      renderScreener();
-      showToast('System slot and active filters cleared.', 'info');
     }
 
-    // =========================================================================
-    // 10. SLIDE-UP FILTERS DRAWER (5 SLIDER CONTROLS & ADR_V 21)
-    // =========================================================================
-    let isFiltersDrawerOpen = false;
+    // SLIDE-UP FILTERS DRAWER
+    let filtersDrawerOpen = false;
 
     function toggleFiltersDrawer(forceState = null) {
-      const drawer = document.getElementById('filters-drawer-panel');
+      filtersDrawerOpen = forceState !== null ? forceState : !filtersDrawerOpen;
+      const panel = document.getElementById('filters-drawer-panel');
       const arrow = document.getElementById('filters-drawer-arrow');
-      isFiltersDrawerOpen = forceState !== null ? forceState : !isFiltersDrawerOpen;
-
-      if (isFiltersDrawerOpen) {
-        drawer.classList.remove('closed');
-        drawer.classList.add('open');
+      if (filtersDrawerOpen) {
+        panel.classList.remove('closed');
+        panel.classList.add('open');
         if (arrow) arrow.textContent = '▼';
         syncFiltersDrawerUI();
       } else {
-        drawer.classList.remove('open');
-        drawer.classList.add('closed');
+        panel.classList.remove('open');
+        panel.classList.add('closed');
         if (arrow) arrow.textContent = '▲';
       }
     }
 
-    function countActiveProfileFilters(profile) {
-      if (!profile) return 0;
+    function countActiveFiltersInProfile(prof) {
+      if (!prof || !prof.enabled) return 0;
       let count = 0;
-      if (profile.priceEnabled) count++;
-      if (profile.volStepIdx > 0) count++;
-      if (profile.changeEnabled) count++;
-      if (Array.isArray(profile.emaConditions) && profile.emaConditions.length > 0) count++;
-      if (profile.adrEnabled) count++;
+      if (prof.priceEnabled && (prof.priceMinIdx > 0 || prof.priceMaxIdx < 100)) count++;
+      if (prof.volStepIdx > 0) count++;
+      if (prof.changeEnabled && (prof.chgMin > -25 || prof.chgMax < 25)) count++;
+      if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0) count++;
+      if (prof.adrEnabled && prof.adrMinPct > 0.1) count++;
       return count;
     }
 
-    function syncFiltersDrawerUI() {
-      const profile = getActiveMarketProfile();
-      const activeCount = countActiveProfileFilters(profile);
-
-      document.getElementById('filters-drawer-title').textContent = profile.title;
-      document.getElementById('drawer-active-count-badge').textContent = `${activeCount} ACTIVE`;
-
-      const pill = document.getElementById('screener-filters-count-pill');
-      if (pill) {
-        pill.textContent = profile.enabled ? `${activeCount} ON` : '0';
-        pill.className = profile.enabled
-          ? 'px-1 rounded-[2px] bg-[#089981]/20 text-[#34d399] text-[8px]'
-          : 'px-1 rounded-[2px] bg-ziks-panel text-ziks-muted text-[8px]';
-      }
-
-      const masterBtn = document.getElementById('filters-master-toggle-btn');
-      const masterDot = document.getElementById('filters-master-dot');
-      const masterLbl = document.getElementById('filters-master-label');
-      const bodyEl = document.getElementById('filters-drawer-body');
-
-      if (profile.enabled) {
-        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
-        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
-        masterLbl.textContent = 'ON';
-        bodyEl.classList.remove('opacity-45', 'pointer-events-none');
-      } else {
-        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#f23645]/15 border border-[#f23645]/40 font-mono text-[10px] font-bold text-[#f23645] flex items-center gap-1.5 cursor-pointer transition';
-        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
-        masterLbl.textContent = 'OFF';
-        bodyEl.classList.add('opacity-45', 'pointer-events-none');
-      }
-
-      const setFlagBtn = (btnId, enabled) => {
-        const b = document.getElementById(btnId);
-        if (!b) return;
-        b.textContent = enabled ? 'ON' : 'OFF';
-        b.className = enabled
-          ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#089981]/20 border border-[#089981]/50 text-[#34d399] cursor-pointer'
-          : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
-      };
-
-      setFlagBtn('toggle-filter-price', profile.priceEnabled);
-      document.getElementById('slider-price-min').value = profile.priceMinIdx;
-      document.getElementById('slider-price-max').value = profile.priceMaxIdx;
-      document.getElementById('lbl-price-min').textContent = formatSliderPriceLabel(profile.priceMinIdx);
-      document.getElementById('lbl-price-max').textContent = formatSliderPriceLabel(profile.priceMaxIdx);
-      document.getElementById('track-price-fill').style.left = `${profile.priceMinIdx}%`;
-      document.getElementById('track-price-fill').style.right = `${100 - profile.priceMaxIdx}%`;
-
-      const stepObj = VOLUME_STEPS[profile.volStepIdx] || VOLUME_STEPS[0];
-      document.getElementById('slider-vol-step').value = profile.volStepIdx;
-      document.getElementById('lbl-vol-step').textContent = stepObj.label;
-      document.getElementById('badge-vol-state').textContent = profile.volStepIdx > 0 ? 'ON' : 'OFF';
-      document.getElementById('track-vol-fill').style.width = `${(profile.volStepIdx / 5) * 100}%`;
-
-      setFlagBtn('toggle-filter-change', profile.changeEnabled);
-      document.getElementById('slider-chg-min').value = profile.chgMin;
-      document.getElementById('slider-chg-max').value = profile.chgMax;
-      document.getElementById('lbl-chg-min').textContent = `${profile.chgMin > 0 ? '+' : ''}${profile.chgMin}%`;
-      document.getElementById('lbl-chg-max').textContent = `${profile.chgMax > 0 ? '+' : ''}${profile.chgMax}%`;
-      const leftPct = ((profile.chgMin + 25) / 50) * 100;
-      const rightPct = 100 - ((profile.chgMax + 25) / 50) * 100;
-      document.getElementById('track-chg-fill').style.left = `${leftPct}%`;
-      document.getElementById('track-chg-fill').style.right = `${rightPct}%`;
-
-      const isAbove = profile.emaDir !== 'BELOW';
-      document.getElementById('ema-dir-ABOVE').className = isAbove
-        ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#089981] text-white cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-      document.getElementById('ema-dir-BELOW').className = !isAbove
-        ? 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold bg-[#f23645] text-white cursor-pointer'
-        : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
-
-      const activeEmas = profile.emaConditions || [];
-      ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'].forEach((code) => {
-        const b = document.getElementById(`ema-btn-${code}`);
-        if (!b) return;
-        const active = activeEmas.includes(code);
-        b.className = active
-          ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] border border-[#2962ff] text-white transition cursor-pointer'
-          : 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
-      });
-      document.getElementById('lbl-ema-summary').textContent = activeEmas.length > 0
-        ? `Price ${profile.emaDir}: ${activeEmas.map((c) => c.replace('_', ':')).join(' & ')}`
-        : 'No active EMA condition (Multi-select)';
-
-      setFlagBtn('toggle-filter-adr', profile.adrEnabled);
-      document.getElementById('slider-adr-min').value = profile.adrMinPct;
-      document.getElementById('lbl-adr-min').textContent = `≥ ${Number(profile.adrMinPct).toFixed(1)}%`;
-      const adrPct = ((profile.adrMinPct - 0.1) / 9.9) * 100;
-      document.getElementById('track-adr-fill').style.width = `${Math.max(0, Math.min(100, adrPct))}%`;
-
-      updateBottomStatusBar();
-    }
-
     function toggleMasterFiltersEnabled() {
-      const profile = getActiveMarketProfile();
-      profile.enabled = !profile.enabled;
+      const prof = getActiveMarketProfile();
+      prof.enabled = !prof.enabled;
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
     function toggleSingleFilterFlag(flagKey) {
-      const profile = getActiveMarketProfile();
-      profile[flagKey] = !profile[flagKey];
-      if (profile[flagKey]) profile.enabled = true;
+      const prof = getActiveMarketProfile();
+      prof[flagKey] = !prof[flagKey];
+      if (prof[flagKey]) prof.enabled = true;
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
+      renderScreener();
+    }
+
+    function resetCurrentMarketSettings() {
+      const key = getActiveProfileKey();
+      state.marketProfiles[key] = JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES[key]));
+      state.preset = 'ALL';
+      syncPresetButtonsUI();
+      syncFiltersDrawerUI();
+      invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
     function onPriceSliderChange(bound, rawVal) {
-      const profile = getActiveMarketProfile();
-      let val = parseInt(rawVal, 10);
+      const prof = getActiveMarketProfile();
+      prof.enabled = true;
+      prof.priceEnabled = true;
+      const val = Number(rawVal);
       if (bound === 'min') {
-        if (val > profile.priceMaxIdx) val = profile.priceMaxIdx;
-        profile.priceMinIdx = val;
+        prof.priceMinIdx = Math.min(val, prof.priceMaxIdx - 1);
       } else {
-        if (val < profile.priceMinIdx) val = profile.priceMinIdx;
-        profile.priceMaxIdx = val;
+        prof.priceMaxIdx = Math.max(val, prof.priceMinIdx + 1);
       }
-      profile.priceEnabled = true;
-      profile.enabled = true;
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
     function onVolumeSliderChange(rawVal) {
-      const profile = getActiveMarketProfile();
-      profile.volStepIdx = parseInt(rawVal, 10) || 0;
-      if (profile.volStepIdx > 0) profile.enabled = true;
+      const prof = getActiveMarketProfile();
+      const idx = Number(rawVal);
+      prof.volStepIdx = idx;
+      if (idx > 0) prof.enabled = true;
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
     function onChangeSliderInput(bound, rawVal) {
-      const profile = getActiveMarketProfile();
-      let val = parseFloat(rawVal);
+      const prof = getActiveMarketProfile();
+      prof.enabled = true;
+      prof.changeEnabled = true;
+      const val = Number(rawVal);
       if (bound === 'min') {
-        if (val > profile.chgMax) val = profile.chgMax;
-        profile.chgMin = val;
+        prof.chgMin = Math.min(val, prof.chgMax - 0.5);
       } else {
-        if (val < profile.chgMin) val = profile.chgMin;
-        profile.chgMax = val;
+        prof.chgMax = Math.max(val, prof.chgMin + 0.5);
       }
-      profile.changeEnabled = true;
-      profile.enabled = true;
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
     function setEmaDirection(dir) {
-      const profile = getActiveMarketProfile();
-      profile.emaDir = dir;
-      if (profile.emaConditions.length > 0) profile.enabled = true;
+      const prof = getActiveMarketProfile();
+      prof.emaDir = dir;
+      if (prof.emaConditions.length > 0) prof.enabled = true;
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
-    function toggleEmaCondition(code) {
-      const profile = getActiveMarketProfile();
-      const idx = profile.emaConditions.indexOf(code);
+    function toggleEmaCondition(condKey) {
+      const prof = getActiveMarketProfile();
+      const idx = prof.emaConditions.indexOf(condKey);
       if (idx > -1) {
-        profile.emaConditions.splice(idx, 1);
+        prof.emaConditions.splice(idx, 1);
       } else {
-        profile.emaConditions.push(code);
-        profile.enabled = true;
+        prof.emaConditions.push(condKey);
+        prof.enabled = true;
       }
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
     function onAdrSliderChange(rawVal) {
-      const profile = getActiveMarketProfile();
-      profile.adrMinPct = parseFloat(rawVal) || 0.1;
-      profile.adrEnabled = true;
-      profile.enabled = true;
+      const prof = getActiveMarketProfile();
+      prof.enabled = true;
+      prof.adrEnabled = true;
+      prof.adrMinPct = Number(rawVal);
       syncFiltersDrawerUI();
-      persistCurrentUserData();
       invalidateScreenerMemo();
+      persistCurrentUserData();
       renderScreener();
     }
 
-    function resetCurrentMarketSettings(silent = false) {
-      const key = getActiveProfileKey();
-      state.marketProfiles[key] = JSON.parse(JSON.stringify(DEFAULT_MARKET_PROFILES[key]));
-      syncFiltersDrawerUI();
-      persistCurrentUserData();
-      invalidateScreenerMemo();
-      renderScreener();
-      if (!silent) {
-        showToast(`${state.marketProfiles[key].title} reset.`, 'info');
-      }
-    }
+    function syncFiltersDrawerUI() {
+      const prof = getActiveMarketProfile();
+      const activeCount = countActiveFiltersInProfile(prof);
 
-    // =========================================================================
-    // 11. S01–S04 HOVER TOOLTIPS
-    // =========================================================================
-    const EVC_TOOLTIPS = {
-      S01: {
-        title: 'S01 — EARLY BREAKOUT (FRESH MOMENTUM)',
-        body: 'Filters assets where F1 (Context) & F2 (Validation) are aligned, and F3 (Entry) is a fresh impulse (0.7×–2.6× ADR_E) without overextension.'
-      },
-      S02: {
-        title: 'S02 — PULLBACK IN TREND (DIP ENTRY)',
-        body: 'Filters assets with a strong F1 (Context ≥ 1.6× ADR_C) and F2 (Validation ≥ 1.1× ADR_V) while F3 (Entry) is pulling back toward structural support.'
-      },
-      S03: {
-        title: 'S03 — MOMENTUM CONTINUATION (HIGH-BETA)',
-        body: 'Filters high-velocity runners where F1, F2, and F3 are simultaneously expanding in the active bias direction.'
-      },
-      S04: {
-        title: 'S04 — SQUEEZE EXPANSION (RANGE BREAK)',
-        body: 'Filters assets breaking out of low-volatility compression (F2 ≤ 1.8× ADR_V) with a sharp F3 surge (≥ 1.0× ADR_E).'
-      }
-    };
+      document.getElementById('filters-drawer-title').textContent = prof.title;
+      document.getElementById('drawer-active-count-badge').textContent = `${activeCount} ACTIVE`;
 
-    function bindEvcHoverTooltips() {
-      const tooltipEl = document.getElementById('evc-hover-tooltip');
-      if (!tooltipEl) return;
+      const masterBtn = document.getElementById('filters-master-toggle-btn');
+      const masterDot = document.getElementById('filters-master-dot');
+      const masterLbl = document.getElementById('filters-master-label');
+      const drawerBody = document.getElementById('filters-drawer-body');
 
-      document.querySelectorAll('[data-evc-tip]').forEach((el) => {
-        el.addEventListener('mouseenter', () => {
-          const key = el.getAttribute('data-evc-tip');
-          const info = EVC_TOOLTIPS[key];
-          if (!info) return;
-          tooltipEl.innerHTML = `<div class="font-mono font-bold text-[#699bff] text-[10px] mb-0.5">${info.title}</div><div class="text-ziks-text">${info.body}</div>`;
-          tooltipEl.classList.remove('hidden');
-          const rect = el.getBoundingClientRect();
-          const left = Math.min(window.innerWidth - 305, Math.max(8, rect.left));
-          const top = Math.min(window.innerHeight - 95, rect.bottom + 6);
-          tooltipEl.style.left = `${left}px`;
-          tooltipEl.style.top = `${top}px`;
-        });
-        el.addEventListener('mouseleave', () => tooltipEl.classList.add('hidden'));
-      });
-    }
-
-    // =========================================================================
-    // 12. E-V-C MULTI-TIMEFRAME & ADR_V NORMALIZED SCORING ENGINE
-    // =========================================================================
-    function computeAdr21Pct(bars) {
-      if (!bars || !bars.length) return 0.5;
-      const slice = bars.slice(-21);
-      let sumPct = 0;
-      let count = 0;
-      for (const b of slice) {
-        if (b && b.c > 0 && b.h >= b.l) {
-          sumPct += ((b.h - b.l) / b.c) * 100;
-          count++;
-        }
-      }
-      return count > 0 ? Math.max(0.05, sumPct / count) : 0.5;
-    }
-
-    function computeLastEma(bars, period) {
-      if (!bars || !bars.length) return 0;
-      const k = 2 / (period + 1);
-      let ema = bars[0].c;
-      for (let i = 1; i < bars.length; i++) {
-        ema = bars[i].c * k + ema * (1 - k);
-      }
-      return ema || 0;
-    }
-
-    function computeEmaMap(barsE, barsV, barsC, fallbackPrice) {
-      const p = fallbackPrice || 0;
-      return {
-        '1H_10': computeLastEma(barsE, 10) || p,
-        '1H_20': computeLastEma(barsE, 20) || p,
-        '1D_10': computeLastEma(barsV, 10) || p,
-        '1D_20': computeLastEma(barsV, 20) || p,
-        '1W_10': computeLastEma(barsC, 10) || p,
-        '1W_20': computeLastEma(barsC, 20) || p
-      };
-    }
-
-    function computeWindowMetric(bars, lookback, fallbackPct = 0) {
-      if (!bars || bars.length < 2) {
-        return { pct: fallbackPct, adrPct: 1.0, mult: fallbackPct };
-      }
-      const win = bars.slice(-Math.min(lookback, bars.length));
-      const startPrice = win[0].o || win[0].c;
-      const endPrice = win[win.length - 1].c;
-      const pct = startPrice > 0 ? ((endPrice - startPrice) / startPrice) * 100 : fallbackPct;
-      const adrPct = computeAdr21Pct(bars);
-      const mult = adrPct > 0 ? pct / adrPct : 0;
-      return { pct, adrPct, mult };
-    }
-
-    function calculateEvcMetrics(asset) {
-      const dirSign = state.direction === 'LONG' ? 1 : -1;
-      const fallback24 = asset.open24h > 0 ? ((asset.price - asset.open24h) / asset.open24h) * 100 : 0;
-
-      const f1 = computeWindowMetric(asset.barsC, 25, fallback24);
-      const f2 = computeWindowMetric(asset.barsV, 30, fallback24 * 0.6);
-      const f3 = computeWindowMetric(asset.barsE, 9, fallback24 * 0.25);
-
-      const adrV21 = asset.adrV21 || f2.adrPct || 1.0;
-
-      const f1AdrMult = f1.mult * dirSign;
-      const f2AdrMult = f2.mult * dirSign;
-      const f3AdrMult = f3.mult * dirSign;
-
-      const compositeAdrScore = f1AdrMult * 0.30 + f2AdrMult * 0.45 + f3AdrMult * 0.25;
-      const chg24Pct = fallback24;
-
-      const s01Match = f1AdrMult >= 1.2 && f2AdrMult >= 0.8 && f3AdrMult >= 0.7 && f3AdrMult <= 2.6;
-      const s02Match = f1AdrMult >= 1.6 && f2AdrMult >= 1.1 && f3AdrMult <= 0.45 && f3AdrMult >= -1.8;
-      const s03Match = f1AdrMult >= 2.2 && f2AdrMult >= 1.8 && f3AdrMult >= 1.2;
-      const s04Match = f1AdrMult >= 0.6 && f2AdrMult >= 0.1 && f2AdrMult <= 1.8 && f3AdrMult >= 1.0;
-
-      return {
-        ...asset,
-        adrV21,
-        chg24Pct,
-        f1Pct: f1.pct,
-        f2Pct: f2.pct,
-        f3Pct: f3.pct,
-        f1AdrMult,
-        f2AdrMult,
-        f3AdrMult,
-        compositeAdrScore,
-        s01Match,
-        s02Match,
-        s03Match,
-        s04Match
-      };
-    }
-
-    function passesActiveMarketProfile(row) {
-      const profile = getActiveMarketProfile();
-      if (!profile || !profile.enabled) return true;
-
-      if (profile.priceEnabled) {
-        const minP = sliderIdxToPrice(profile.priceMinIdx);
-        const maxP = sliderIdxToPrice(profile.priceMaxIdx);
-        if (row.price < minP || row.price > maxP) return false;
-      }
-
-      if (profile.volStepIdx > 0) {
-        const reqVolM = VOLUME_STEPS[profile.volStepIdx]?.minM || 0;
-        const assetVolM = row.avg7dVolM !== undefined ? row.avg7dVolM : (row.vol24Usd / 1e6);
-        if (assetVolM < reqVolM) return false;
-      }
-
-      if (profile.changeEnabled) {
-        const val = row.chg24Pct;
-        if (val < profile.chgMin || val > profile.chgMax) return false;
-      }
-
-      if (Array.isArray(profile.emaConditions) && profile.emaConditions.length > 0) {
-        const emaMap = row.emaMap || {};
-        const isAbove = profile.emaDir !== 'BELOW';
-        for (const cond of profile.emaConditions) {
-          const emaVal = emaMap[cond];
-          if (emaVal && emaVal > 0) {
-            if (isAbove && row.price <= emaVal) return false;
-            if (!isAbove && row.price >= emaVal) return false;
-          }
-        }
-      }
-
-      if (profile.adrEnabled) {
-        if ((row.adrV21 || 0) < profile.adrMinPct) return false;
-      }
-
-      return true;
-    }
-
-    // =========================================================================
-    // 13. ULTRA-FAST SNAPSHOT LOADER (<50ms) + FALLBACK ENGINE
-    // =========================================================================
-    let isLoading = false;
-    let loadGenerationId = 0;
-    let snapshotRetryTimer = null;
-
-    function getActiveBaseUniverse() {
-      if (state.universe.startsWith('CUSTOM:')) return 'CUSTOM';
-      return state.universe;
-    }
-
-    function setLoadingProgress(pct, label = '') {
-      const wrap = document.getElementById('progress-wrapper');
-      const bar = document.getElementById('progress-bar');
-      const qBadge = document.getElementById('screener-queue-badge');
-      const spinner = document.getElementById('refresh-spinner');
-      if (pct >= 100) {
-        bar.style.width = '100%';
-        if (spinner) spinner.classList.remove('animate-spin');
-        if (qBadge) qBadge.classList.add('hidden');
-        setTimeout(() => { wrap.classList.add('hidden'); }, 180);
+      if (prof.enabled) {
+        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#089981]/20 border border-[#089981]/50 font-mono text-[10px] font-bold text-[#34d399] flex items-center gap-1.5 cursor-pointer transition';
+        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
+        masterLbl.textContent = 'ON';
+        drawerBody.classList.remove('opacity-45', 'pointer-events-none');
       } else {
-        wrap.classList.remove('hidden');
-        bar.style.width = `${Math.max(8, pct)}%`;
-        if (spinner) spinner.classList.add('animate-spin');
-        if (qBadge && label) {
-          qBadge.textContent = label;
-          qBadge.classList.remove('hidden');
-        }
+        masterBtn.className = 'h-[22px] px-2 rounded-[3px] bg-[#f23645]/15 border border-[#f23645]/40 font-mono text-[10px] font-bold text-[#f23645] flex items-center gap-1.5 cursor-pointer transition';
+        masterDot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+        masterLbl.textContent = 'OFF';
+        drawerBody.classList.add('opacity-45', 'pointer-events-none');
       }
+
+      const priceToggle = document.getElementById('toggle-filter-price');
+      priceToggle.textContent = prof.priceEnabled ? 'ON' : 'OFF';
+      priceToggle.className = prof.priceEnabled
+        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] text-white cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+
+      document.getElementById('slider-price-min').value = prof.priceMinIdx;
+      document.getElementById('slider-price-max').value = prof.priceMaxIdx;
+      document.getElementById('lbl-price-min').textContent = formatSliderPriceLabel(prof.priceMinIdx);
+      document.getElementById('lbl-price-max').textContent = formatSliderPriceLabel(prof.priceMaxIdx);
+      document.getElementById('track-price-fill').style.left = `${prof.priceMinIdx}%`;
+      document.getElementById('track-price-fill').style.right = `${100 - prof.priceMaxIdx}%`;
+
+      const vStep = VOLUME_STEPS[prof.volStepIdx] || VOLUME_STEPS[0];
+      document.getElementById('slider-vol-step').value = prof.volStepIdx;
+      document.getElementById('lbl-vol-step').textContent = vStep.label;
+      document.getElementById('badge-vol-state').textContent = prof.volStepIdx > 0 ? 'ON' : 'OFF';
+      document.getElementById('track-vol-fill').style.width = `${(prof.volStepIdx / 5) * 100}%`;
+
+      const chgToggle = document.getElementById('toggle-filter-change');
+      chgToggle.textContent = prof.changeEnabled ? 'ON' : 'OFF';
+      chgToggle.className = prof.changeEnabled
+        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff] text-white cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+
+      document.getElementById('slider-chg-min').value = prof.chgMin;
+      document.getElementById('slider-chg-max').value = prof.chgMax;
+      document.getElementById('lbl-chg-min').textContent = `${prof.chgMin > 0 ? '+' : ''}${prof.chgMin}%`;
+      document.getElementById('lbl-chg-max').textContent = `${prof.chgMax > 0 ? '+' : ''}${prof.chgMax}%`;
+      const leftPct = ((prof.chgMin + 25) / 50) * 100;
+      const rightPct = 100 - ((prof.chgMax + 25) / 50) * 100;
+      document.getElementById('track-chg-fill').style.left = `${Math.max(0, leftPct)}%`;
+      document.getElementById('track-chg-fill').style.right = `${Math.max(0, rightPct)}%`;
+
+      ['ABOVE', 'BELOW'].forEach((d) => {
+        const b = document.getElementById(`ema-dir-${d}`);
+        if (!b) return;
+        const active = prof.emaDir === d;
+        b.className = active
+          ? `px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold ${d === 'ABOVE' ? 'bg-[#089981]' : 'bg-[#f23645]'} text-white cursor-pointer`
+          : 'px-1.5 py-0.2 rounded-[1px] font-mono text-[9px] font-bold text-ziks-muted hover:text-white cursor-pointer';
+      });
+
+      ['1H_10', '1D_10', '1W_10', '1H_20', '1D_20', '1W_20'].forEach((k) => {
+        const btn = document.getElementById(`ema-btn-${k}`);
+        if (!btn) return;
+        const active = prof.emaConditions.includes(k);
+        btn.className = active
+          ? 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-[#2962ff]/25 border border-[#2962ff] text-white transition cursor-pointer'
+          : 'py-1 px-1 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted hover:text-white transition cursor-pointer';
+      });
+
+      const emaSum = document.getElementById('lbl-ema-summary');
+      emaSum.textContent = prof.emaConditions.length > 0
+        ? `Price ${prof.emaDir} [${prof.emaConditions.map((x) => x.replace('_', ' ')).join(', ')}]`
+        : 'No active EMA condition (Multi-select)';
+
+      const adrToggle = document.getElementById('toggle-filter-adr');
+      adrToggle.textContent = prof.adrEnabled ? 'ON' : 'OFF';
+      adrToggle.className = prof.adrEnabled
+        ? 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-amber-400 text-[#0b0e14] cursor-pointer'
+        : 'px-1.5 py-0.2 rounded-[2px] font-mono text-[9px] font-bold bg-ziks-panel border border-ziks-border text-ziks-muted cursor-pointer';
+
+      document.getElementById('slider-adr-min').value = prof.adrMinPct;
+      document.getElementById('lbl-adr-min').textContent = `≥ ${Number(prof.adrMinPct).toFixed(1)}%`;
+      document.getElementById('track-adr-fill').style.width = `${((prof.adrMinPct - 0.1) / 9.9) * 100}%`;
+
+      updateBottomStatusBar();
     }
 
-    function registerBestVenuesFromList(items) {
-      if (!Array.isArray(items)) return;
-      for (const item of items) {
-        if (item && item.symbol && item.bestTvSymbol) {
-          BEST_VENUE_BY_SYMBOL.set(item.symbol, item.bestTvSymbol);
-        }
-      }
-    }
-
-    async function loadActiveUniverse(forceRefresh = false) {
-      if (snapshotRetryTimer) {
-        clearTimeout(snapshotRetryTimer);
-        snapshotRetryTimer = null;
-      }
-
-      const genId = ++loadGenerationId;
-      isLoading = true;
-      const baseUniv = getActiveBaseUniverse();
+    function updateBottomStatusBar() {
       const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      const prof = getActiveMarketProfile();
+      const activeCount = countActiveFiltersInProfile(prof);
 
-      setLoadingProgress(25, 'SNAPSHOT');
+      const summaryEl = document.getElementById('status-model-summary');
+      const badgeEl = document.getElementById('status-active-filter-badge');
+      const scrCountPill = document.getElementById('screener-filters-count-pill');
 
-      try {
-        if (baseUniv === 'CUSTOM') {
-          const res = await fetch(`/api/screener/snapshot?universe=ALL&e=${encodeURIComponent(hObj.e)}&v=${encodeURIComponent(hObj.v)}&c=${encodeURIComponent(hObj.c)}`);
-          if (res.ok) {
-            const payload = await res.json();
-            if (payload && payload.ok && payload.data) {
-              ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((k) => {
-                if (Array.isArray(payload.data[k]) && payload.data[k].length > 0) {
-                  state.cache[k] = payload.data[k];
-                  MARKET_CACHE_TS[k] = Date.now();
-                  registerBestVenuesFromList(payload.data[k]);
-                }
-              });
-              if (payload.warmingUp && genId === loadGenerationId) {
-                snapshotRetryTimer = setTimeout(() => loadActiveUniverse(false), 3500);
-              }
-            }
-          }
+      const uniLabel = state.universe === 'TOKEN' ? 'TOKENIZED' : state.universe === 'CFD' ? 'FOREX' : state.universe;
+      const filterStateText = !prof.enabled || activeCount === 0
+        ? 'FILTERS OFF (ALL PAIRS)'
+        : `${activeCount} ACTIVE FILTER${activeCount > 1 ? 'S' : ''}`;
+
+      if (summaryEl) {
+        summaryEl.textContent = `MODEL ${state.activeHorizon} (${hObj.e} · ${hObj.v} · ${hObj.c}) · ${uniLabel} · ${filterStateText}`;
+      }
+
+      if (badgeEl) {
+        if (activeCount > 0) {
+          badgeEl.textContent = `${activeCount} FILTER${activeCount > 1 ? 'S' : ''}`;
+          badgeEl.classList.remove('hidden');
         } else {
-          const isFresh =
-            !forceRefresh &&
-            state.cache[baseUniv]?.length > 0 &&
-            Date.now() - (MARKET_CACHE_TS[baseUniv] || 0) < CACHE_TTL_MS &&
-            !state.cache[baseUniv].some((a) => a.isPreliminary);
-
-          if (!isFresh) {
-            const url = `/api/screener/snapshot?universe=${encodeURIComponent(baseUniv)}&e=${encodeURIComponent(hObj.e)}&v=${encodeURIComponent(hObj.v)}&c=${encodeURIComponent(hObj.c)}`;
-            const res = await fetch(url);
-            if (res.ok) {
-              const payload = await res.json();
-              if (payload && payload.ok && Array.isArray(payload.items) && payload.items.length > 0) {
-                state.cache[baseUniv] = payload.items;
-                MARKET_CACHE_TS[baseUniv] = Date.now();
-                registerBestVenuesFromList(payload.items);
-
-                // If server is still finishing initial cold-start candle hydration, re-poll quietly in 3.5s
-                if ((payload.warmingUp || payload.items.some((i) => i.isPreliminary)) && genId === loadGenerationId) {
-                  snapshotRetryTimer = setTimeout(() => loadActiveUniverse(false), 3500);
-                }
-              }
-            }
-          }
+          badgeEl.classList.add('hidden');
         }
+      }
 
-        // Background-warm Watchlist symbols from ALL snapshot if needed
-        const wl = getActiveProWatchlist();
-        const missingWl = wl.items.some((i) => i.type === 'symbol' && !findAssetEverywhere(i.symbol));
-        if (missingWl) {
-          fetch(`/api/screener/snapshot?universe=ALL&e=${encodeURIComponent(hObj.e)}&v=${encodeURIComponent(hObj.v)}&c=${encodeURIComponent(hObj.c)}`)
-            .then((r) => (r.ok ? r.json() : null))
-            .then((payload) => {
-              if (!payload || !payload.ok || !payload.data) return;
-              ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((k) => {
-                if (Array.isArray(payload.data[k]) && payload.data[k].length > 0) {
-                  if (!state.cache[k] || state.cache[k].length === 0) {
-                    state.cache[k] = payload.data[k];
-                  }
-                  registerBestVenuesFromList(payload.data[k]);
-                }
-              });
-              renderProWatchlistUI();
-              updateTopHeaderSymbolInfo();
-            })
-            .catch(() => {});
-        }
-      } finally {
-        if (genId === loadGenerationId) {
-          isLoading = false;
-          setLoadingProgress(100);
-          invalidateScreenerMemo();
-          renderScreener();
-          renderProWatchlistUI();
-          updateTopHeaderSymbolInfo();
-          connectLiveStreamForActiveUniverse();
-        }
+      if (scrCountPill) {
+        scrCountPill.textContent = String(activeCount);
+        scrCountPill.className = activeCount > 0
+          ? 'px-1 rounded-[2px] bg-[#2962ff] text-white text-[8px] font-bold'
+          : 'px-1 rounded-[2px] bg-ziks-panel text-ziks-muted text-[8px]';
       }
     }
 
     // =========================================================================
-    // 14. LIVE WEBSOCKET + SILENT SNAPSHOT SYNC
+    // 10. LIVE WEBSOCKET TICKER & SNAPSHOT LOADER
     // =========================================================================
-    let wsConn = null;
+    let binanceWs = null;
+    let okxWs = null;
     let wsEnabled = true;
-    let wsReconnectTimer = null;
-    let silentRefreshTimer = null;
-    let wsTickCount = 0;
-
-    const pendingWsTicks = new Map();
+    let wsTickCounter = 0;
+    let wsUiDirty = false;
     let wsFlushTimer = null;
+    let silentRefreshTimer = null;
+    const latestPriceTicks = new Map();
 
-    function startWsFlushLoop() {
-      if (wsFlushTimer) clearInterval(wsFlushTimer);
-      wsFlushTimer = setInterval(() => {
-        if (pendingWsTicks.size === 0) return;
-
-        let activeUpdated = false;
-        let watchlistUpdated = false;
-        const wl = getActiveProWatchlist();
-        const wlSymSet = new Set(wl.items.filter((i) => i.type === 'symbol').map((i) => i.symbol));
-
-        pendingWsTicks.forEach((tick, instId) => {
-          ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((u) => {
-            const list = state.cache[u];
-            if (!list) return;
-            const asset = list.find((a) => a.symbol === instId);
-            if (!asset) return;
-
-            asset.price = tick.last;
-            if (tick.open24h > 0) asset.open24h = tick.open24h;
-            if (tick.volCcy24h > 0) asset.vol24Usd = tick.volCcy24h;
-            if (asset.barsE && asset.barsE.length) {
-              asset.barsE[asset.barsE.length - 1].c = tick.last;
-            }
-            if (asset.barsV && asset.barsV.length) {
-              asset.barsV[asset.barsV.length - 1].c = tick.last;
-            }
-            if (asset.barsC && asset.barsC.length) {
-              asset.barsC[asset.barsC.length - 1].c = tick.last;
-            }
-          });
-
-          if (instId === state.selectedSymbol) activeUpdated = true;
-          if (wlSymSet.has(instId)) {
-            watchlistUpdated = true;
-            updateSingleWatchlistRowDOM(instId);
-          }
-        });
-
-        pendingWsTicks.clear();
-
-        const ticksEl = document.getElementById('status-ticks');
-        if (ticksEl) ticksEl.textContent = `Ticks: ${wsTickCount}`;
-        if (activeUpdated) updateTopHeaderSymbolInfo();
-        if (watchlistUpdated) invalidateScreenerMemo();
-      }, 280);
-    }
-
-    function updateSingleWatchlistRowDOM(sym) {
-      const asset = findAssetEverywhere(sym);
-      if (!asset || asset.price <= 0) return;
-      const priceEl = document.querySelector(`[data-wl-price="${sym}"]`);
-      const chgEl = document.querySelector(`[data-wl-chg="${sym}"]`);
-      if (priceEl) priceEl.textContent = formatPrice(asset.price);
-      if (chgEl && asset.open24h > 0) {
-        const chgPct = ((asset.price - asset.open24h) / asset.open24h) * 100;
-        chgEl.textContent = `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
-        chgEl.className = `col-span-2 text-right font-semibold ${chgPct >= 0 ? 'text-ziks-bull' : 'text-ziks-bear'} truncate`;
-      }
-    }
-
-    function startSilentSnapshotRefresh() {
-      if (silentRefreshTimer) clearInterval(silentRefreshTimer);
-      silentRefreshTimer = setInterval(async () => {
-        if (isLoading) return;
-        const baseUniv = getActiveBaseUniverse();
-        const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
-        try {
-          if (baseUniv === 'CUSTOM') {
-            const res = await fetch(`/api/screener/snapshot?universe=ALL&e=${encodeURIComponent(hObj.e)}&v=${encodeURIComponent(hObj.v)}&c=${encodeURIComponent(hObj.c)}`);
-            if (res.ok) {
-              const payload = await res.json();
-              if (payload?.ok && payload?.data) {
-                ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((k) => {
-                  if (Array.isArray(payload.data[k]) && payload.data[k].length > 0) {
-                    state.cache[k] = payload.data[k];
-                    MARKET_CACHE_TS[k] = Date.now();
-                    registerBestVenuesFromList(payload.data[k]);
-                  }
-                });
-              }
-            }
-          } else {
-            const res = await fetch(`/api/screener/snapshot?universe=${encodeURIComponent(baseUniv)}&e=${encodeURIComponent(hObj.e)}&v=${encodeURIComponent(hObj.v)}&c=${encodeURIComponent(hObj.c)}`);
-            if (res.ok) {
-              const payload = await res.json();
-              if (payload?.ok && Array.isArray(payload.items) && payload.items.length > 0) {
-                state.cache[baseUniv] = payload.items;
-                MARKET_CACHE_TS[baseUniv] = Date.now();
-                registerBestVenuesFromList(payload.items);
-              }
-            }
-          }
-          invalidateScreenerMemo();
-          renderScreener();
-          renderProWatchlistUI();
-          updateTopHeaderSymbolInfo();
-        } catch {}
-      }, 25000);
-    }
-
-    function updateWsStatusUI(status) {
+    function setWsStatus(live, label) {
       const dot = document.getElementById('status-ws-dot');
       const txt = document.getElementById('status-ws-text');
       const btn = document.getElementById('status-ws-btn');
       if (!dot || !txt || !btn) return;
-      if (status === 'connected') {
+      txt.textContent = label;
+      if (live) {
         dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981] live-pulse';
-        txt.textContent = 'WS LIVE';
         btn.className = 'inline-flex items-center gap-1.5 text-[#34d399] hover:text-white cursor-pointer';
-      } else if (status === 'connecting') {
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping';
-        txt.textContent = 'WS SYNC';
-        btn.className = 'inline-flex items-center gap-1.5 text-amber-300 hover:text-white cursor-pointer';
       } else {
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
-        txt.textContent = 'WS OFFLINE';
-        btn.className = 'inline-flex items-center gap-1.5 text-[#f23645] hover:text-white cursor-pointer';
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+        btn.className = 'inline-flex items-center gap-1.5 text-amber-300 hover:text-white cursor-pointer';
       }
     }
 
     function disconnectAllWs() {
-      if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
-      if (wsConn) {
-        if (typeof window.safeCloseWebSocket === 'function') {
-          window.safeCloseWebSocket(wsConn, 1000, 'SwitchingUniverse');
-        } else {
-          try { wsConn.close(1000); } catch {}
-        }
-        wsConn = null;
-      }
-      updateWsStatusUI('disconnected');
+      if (binanceWs) { window.safeCloseWebSocket(binanceWs, 1000, 'WS Paused'); binanceWs = null; }
+      if (okxWs) { window.safeCloseWebSocket(okxWs, 1000, 'WS Paused'); okxWs = null; }
     }
 
     function toggleWebSocket() {
       wsEnabled = !wsEnabled;
       if (!wsEnabled) {
         disconnectAllWs();
+        setWsStatus(false, 'WS PAUSED');
       } else {
-        connectLiveStreamForActiveUniverse();
+        connectAllLiveFeeds();
       }
     }
 
-    function getActiveWsInstIds() {
-      const ids = new Set();
-      const wl = getActiveProWatchlist();
-      wl.items.forEach((item) => {
-        if (item.type === 'symbol' && item.symbol.endsWith('-USDT')) {
-          ids.add(item.symbol);
-        }
-      });
-      if (state.selectedSymbol && state.selectedSymbol.endsWith('-USDT')) {
-        ids.add(state.selectedSymbol);
-      }
-
-      if (state.universe === 'CRYPTO' || state.universe === 'TOKEN') {
-        (state.cache[state.universe] || []).slice(0, 60).forEach((a) => ids.add(a.symbol));
-      } else if (state.universe.startsWith('CUSTOM:')) {
-        const cs = state.customScreeners.find((c) => c.id === state.universe);
-        (cs?.symbols || []).forEach((s) => { if (s.endsWith('-USDT')) ids.add(s); });
-      }
-      return Array.from(ids);
+    function startWsFlushLoop() {
+      if (wsFlushTimer) clearInterval(wsFlushTimer);
+      wsFlushTimer = setInterval(() => {
+        if (!wsUiDirty) return;
+        wsUiDirty = false;
+        const tickEl = document.getElementById('status-ticks');
+        if (tickEl) tickEl.textContent = `Ticks: ${wsTickCounter.toLocaleString()}`;
+        updateTopHeaderSymbolInfo();
+        renderProWatchlistUI();
+      }, 450);
     }
 
-    function subscribeActiveUniverseWs() {
-      if (!wsConn || wsConn.readyState !== WebSocket.OPEN) return;
-      const instIds = getActiveWsInstIds();
-      if (!instIds.length) return;
-      for (let i = 0; i < instIds.length; i += 40) {
-        const chunk = instIds.slice(i, i + 40);
-        wsConn.send(JSON.stringify({
-          op: 'subscribe',
-          args: chunk.map((id) => ({ channel: 'tickers', instId: id }))
-        }));
-      }
+    function startSilentSnapshotRefresh() {
+      if (silentRefreshTimer) clearInterval(silentRefreshTimer);
+      silentRefreshTimer = setInterval(() => {
+        if (document.hidden) return;
+        loadActiveUniverse(false, true);
+      }, 25000);
     }
 
-    function connectLiveStreamForActiveUniverse() {
-      disconnectAllWs();
+    function connectAllLiveFeeds() {
       if (!wsEnabled) return;
 
-      const instIds = getActiveWsInstIds();
-      if (instIds.length === 0) {
-        updateWsStatusUI('connected');
+      if (!binanceWs || binanceWs.readyState > 1) {
+        try {
+          binanceWs = new WebSocket('wss://stream.binance.com:9443/ws/!miniTicker@arr');
+          binanceWs.onopen = () => setWsStatus(true, 'WS LIVE');
+          binanceWs.onmessage = (event) => {
+            try {
+              const arr = JSON.parse(event.data);
+              if (!Array.isArray(arr)) return;
+              let touched = false;
+              for (let i = 0; i < arr.length; i++) {
+                const t = arr[i];
+                if (!t.s || !t.s.endsWith('USDT')) continue;
+                const price = Number(t.c);
+                const open = Number(t.o);
+                if (!price || price <= 0) continue;
+                const base = t.s.slice(0, -4);
+                const sym = `${base}-USDT`;
+                latestPriceTicks.set(sym, { price, open });
+                wsTickCounter++;
+
+                const cItem = state.cache.CRYPTO.find((a) => a.symbol === sym);
+                if (cItem) {
+                  cItem.price = price;
+                  if (open > 0) cItem.open24h = open;
+                  touched = true;
+                }
+              }
+              if (touched) wsUiDirty = true;
+            } catch {}
+          };
+          binanceWs.onclose = () => {
+            if (wsEnabled) setTimeout(connectAllLiveFeeds, 3000);
+          };
+        } catch {}
+      }
+
+      if (!okxWs || okxWs.readyState > 1) {
+        try {
+          const allTracked = new Set([
+            ...(state.cache.TOKEN || []).slice(0, 60).map((t) => t.symbol),
+            'BTC-USDT', 'ETH-USDT', 'SOL-USDT'
+          ]);
+          const args = Array.from(allTracked).map((instId) => ({ channel: 'tickers', instId }));
+          okxWs = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
+          okxWs.onopen = () => {
+            setWsStatus(true, 'WS LIVE');
+            okxWs.send(JSON.stringify({ op: 'subscribe', args }));
+          };
+          okxWs.onmessage = (event) => {
+            try {
+              const msg = JSON.parse(event.data);
+              if (!msg || !Array.isArray(msg.data)) return;
+              for (const d of msg.data) {
+                const price = Number(d.last);
+                if (!d.instId || !price) continue;
+                wsTickCounter++;
+                const tItem = state.cache.TOKEN.find((a) => a.symbol === d.instId);
+                if (tItem) {
+                  tItem.price = price;
+                  wsUiDirty = true;
+                }
+              }
+            } catch {}
+          };
+          okxWs.onclose = () => {
+            if (wsEnabled) setTimeout(connectAllLiveFeeds, 4000);
+          };
+        } catch {}
+      }
+    }
+
+    async function loadActiveUniverse(forceRefresh = false, silent = false) {
+      const targetUniverse = ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].includes(state.universe)
+        ? state.universe
+        : 'CRYPTO';
+
+      const now = Date.now();
+      const isFresh = !forceRefresh &&
+        state.cache[targetUniverse].length > 0 &&
+        (now - MARKET_CACHE_TS[targetUniverse]) < CACHE_TTL_MS;
+
+      if (isFresh) {
+        invalidateScreenerMemo();
+        renderScreener();
         return;
       }
 
-      updateWsStatusUI('connecting');
+      const spinner = document.getElementById('refresh-spinner');
+      const queueBadge = document.getElementById('screener-queue-badge');
+      if (!silent && spinner) spinner.classList.add('animate-spin');
+
       try {
-        wsConn = new WebSocket('wss://ws.okx.com:8443/ws/v5/public');
-        wsConn.onopen = () => {
-          updateWsStatusUI('connected');
-          subscribeActiveUniverseWs();
-        };
-        wsConn.onmessage = (evt) => {
-          try {
-            const msg = JSON.parse(evt.data);
-            if (!msg.data || !Array.isArray(msg.data)) return;
-            for (const tick of msg.data) {
-              const instId = tick.instId;
-              const last = Number(tick.last);
-              if (!instId || isNaN(last) || last <= 0) continue;
-              wsTickCount++;
-              pendingWsTicks.set(instId, {
-                last,
-                open24h: Number(tick.open24h || 0),
-                volCcy24h: Number(tick.volCcy24h || 0)
-              });
+        const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+        const query = new URLSearchParams({
+          universe: targetUniverse,
+          horizon: state.activeHorizon,
+          e: hObj.e,
+          v: hObj.v,
+          c: hObj.c
+        });
+
+        const res = await fetch(`/api/screener/snapshot?${query.toString()}`, { cache: 'no-store' });
+        if (res.ok) {
+          const snap = await res.json();
+          if (snap && snap.ok && Array.isArray(snap.items)) {
+            snap.items.forEach((item) => {
+              if (item.bestTvSymbol) {
+                BEST_VENUE_BY_SYMBOL.set(item.symbol, item.bestTvSymbol);
+              }
+            });
+            state.cache[targetUniverse] = snap.items;
+            MARKET_CACHE_TS[targetUniverse] = Date.now();
+            if (queueBadge) {
+              queueBadge.textContent = `${snap.latencyMs ?? 1}ms`;
+              queueBadge.classList.remove('hidden');
             }
-          } catch {}
-        };
-        wsConn.onclose = () => {
-          updateWsStatusUI('disconnected');
-          if (wsEnabled) {
-            wsReconnectTimer = setTimeout(() => connectLiveStreamForActiveUniverse(), 4000);
           }
-        };
-        wsConn.onerror = () => updateWsStatusUI('disconnected');
-      } catch {
-        updateWsStatusUI('disconnected');
+        }
+      } catch (err) {
+        if (!silent) showToast(`Snapshot fetch error: ${err.message}`, 'warn');
+      } finally {
+        if (spinner) spinner.classList.remove('animate-spin');
+        invalidateScreenerMemo();
+        renderScreener();
+        updateTopHeaderSymbolInfo();
+        renderProWatchlistUI();
+        connectAllLiveFeeds();
       }
     }
 
     // =========================================================================
-    // 15. SCREENER RENDERING, MEMOIZATION & HOVER TELEMETRY
+    // 11. DYNAMIC E-V-C & ADR_V NORMALIZED SCREENER ENGINE
     // =========================================================================
-    let screenerMemo = { key: '', rows: [] };
-
-    function invalidateScreenerMemo() {
-      screenerMemo.key = '';
+    function computeBarPctChange(bars, lookback) {
+      if (!Array.isArray(bars) || bars.length < 2) return 0;
+      const last = bars[bars.length - 1].c;
+      const idx = Math.max(0, bars.length - 1 - lookback);
+      const past = bars[idx].c;
+      if (!past || past <= 0) return 0;
+      return ((last - past) / past) * 100;
     }
 
-    function buildScreenerMemoKey() {
-      const profile = getActiveMarketProfile();
-      return JSON.stringify({
+    function evaluateAssetEvc(item) {
+      const adrV = Math.max(0.05, Number(item.adrV21 || 1.0));
+      const adrC = Math.max(0.08, adrV * 2.4);
+      const adrE = Math.max(0.03, adrV * 0.42);
+
+      const fallbackChg = item.open24h > 0 ? ((item.price - item.open24h) / item.open24h) * 100 : 0;
+      const f1Pct = item.barsC && item.barsC.length >= 2 ? computeBarPctChange(item.barsC, 25) : fallbackChg * 2.1;
+      const f2Pct = item.barsV && item.barsV.length >= 2 ? computeBarPctChange(item.barsV, 30) : fallbackChg * 1.15;
+      const f3Pct = item.barsE && item.barsE.length >= 2 ? computeBarPctChange(item.barsE, 9) : fallbackChg * 0.55;
+
+      const f1AdrMult = f1Pct / adrC;
+      const f2AdrMult = f2Pct / adrV;
+      const f3AdrMult = f3Pct / adrE;
+
+      const rawScore = (f1AdrMult * 0.45) + (f2AdrMult * 0.30) + (f3AdrMult * 0.25);
+      const compositeAdrScore = state.direction === 'LONG' ? rawScore : -rawScore;
+
+      let passS01 = false;
+      let passS02 = false;
+      let passS03 = false;
+      let passS04 = false;
+
+      if (state.direction === 'LONG') {
+        passS01 = f1Pct > 0 && f2Pct > 0 && f3Pct > 0 && f1AdrMult >= 1.2 && f3AdrMult >= 0.4;
+        passS02 = f1Pct > 0 && f1AdrMult >= 1.0 && f2Pct <= 0 && f2AdrMult >= -1.5;
+        passS03 = f1Pct > 0 && f2Pct > 0 && f3Pct > 0 && f1AdrMult >= 0.6;
+        passS04 = Math.abs(f2AdrMult) <= 1.2 && f3AdrMult >= 0.5;
+      } else {
+        passS01 = f1Pct < 0 && f2Pct < 0 && f3Pct < 0 && f1AdrMult <= -1.2 && f3AdrMult <= -0.4;
+        passS02 = f1Pct < 0 && f1AdrMult <= -1.0 && f2Pct >= 0 && f2AdrMult <= 1.5;
+        passS03 = f1Pct < 0 && f2Pct < 0 && f3Pct < 0 && f1AdrMult <= -0.6;
+        passS04 = Math.abs(f2AdrMult) <= 1.2 && f3AdrMult <= -0.5;
+      }
+
+      return {
+        ...item,
+        f1Pct,
+        f2Pct,
+        f3Pct,
+        f1AdrMult,
+        f2AdrMult,
+        f3AdrMult,
+        compositeAdrScore,
+        passS01,
+        passS02,
+        passS03,
+        passS04
+      };
+    }
+
+    let memoScreenerKey = '';
+    let memoScreenerRows = [];
+
+    function invalidateScreenerMemo() {
+      memoScreenerKey = '';
+    }
+
+    function getFilteredSortedScreenerRows() {
+      const prof = getActiveMarketProfile();
+      const cacheKey = JSON.stringify({
         u: state.universe,
         h: state.activeHorizon,
-        hc: state.horizons[state.activeHorizon],
         d: state.direction,
         p: state.preset,
         sc: state.sortCol,
         sd: state.sortDir,
-        prof: profile,
-        cLen: state.universe.startsWith('CUSTOM:')
-          ? (state.customScreeners.find((c) => c.id === state.universe)?.symbols.length || 0)
-          : (state.cache[getActiveBaseUniverse()]?.length || 0)
+        prof
       });
-    }
 
-    function toggleDirection() {
-      state.direction = state.direction === 'LONG' ? 'SHORT' : 'LONG';
-      syncDirectionButtonsUI();
-      persistCurrentUserData();
-      invalidateScreenerMemo();
-      renderScreener();
-    }
-
-    function syncDirectionButtonsUI() {
-      const isLong = state.direction === 'LONG';
-      const btn = document.getElementById('dir-cycle-btn');
-      const dot = document.getElementById('dir-dot');
-      const lbl = document.getElementById('dir-label');
-      if (!btn || !dot || !lbl) return;
-      lbl.textContent = state.direction;
-      if (isLong) {
-        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#089981]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#089981] cursor-pointer shrink-0';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#089981]';
-      } else {
-        btn.className = 'h-[21px] px-1.5 rounded-[3px] bg-ziks-bg border border-[#f23645]/40 flex items-center gap-1 font-mono text-[10px] font-bold text-[#f23645] cursor-pointer shrink-0';
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-[#f23645]';
+      if (memoScreenerKey === cacheKey && memoScreenerRows.length > 0) {
+        return memoScreenerRows;
       }
-    }
 
-    function selectPreset(presetId) {
-      state.preset = presetId;
-      syncPresetButtonsUI();
-      persistCurrentUserData();
-      invalidateScreenerMemo();
-      renderScreener();
-    }
+      let rawPool = [];
+      if (['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].includes(state.universe)) {
+        rawPool = state.cache[state.universe] || [];
+      } else {
+        const cs = state.customScreeners.find((c) => c.id === state.universe);
+        if (cs) {
+          rawPool = cs.symbols.map((s) => findAssetEverywhere(s)).filter(Boolean);
+        }
+      }
 
-    function syncPresetButtonsUI() {
-      ['ALL', 'S01', 'S02', 'S03', 'S04'].forEach((p) => {
-        const btn = document.getElementById(`preset-${p}`);
-        if (!btn) return;
-        const active = state.preset === p;
-        btn.className = active
-          ? 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer'
-          : 'px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white hover:bg-ziks-hover cursor-pointer';
+      const evaluated = rawPool.map(evaluateAssetEvc);
+
+      const filtered = evaluated.filter((row) => {
+        if (state.preset === 'S01' && !row.passS01) return false;
+        if (state.preset === 'S02' && !row.passS02) return false;
+        if (state.preset === 'S03' && !row.passS03) return false;
+        if (state.preset === 'S04' && !row.passS04) return false;
+
+        if (prof.enabled) {
+          if (prof.priceEnabled) {
+            const minP = sliderIdxToPrice(prof.priceMinIdx);
+            const maxP = sliderIdxToPrice(prof.priceMaxIdx);
+            if (row.price > 0 && (row.price < minP || row.price > maxP)) return false;
+          }
+
+          if (prof.volStepIdx > 0) {
+            const reqMinVolM = VOLUME_STEPS[prof.volStepIdx]?.minM || 0;
+            const actualVolM = row.avg7dVolM || (row.vol24Usd / 1e6);
+            if (actualVolM < reqMinVolM) return false;
+          }
+
+          if (prof.changeEnabled) {
+            const chg24 = row.open24h > 0 ? ((row.price - row.open24h) / row.open24h) * 100 : row.f3Pct;
+            if (chg24 < prof.chgMin || chg24 > prof.chgMax) return false;
+          }
+
+          if (Array.isArray(prof.emaConditions) && prof.emaConditions.length > 0 && row.price > 0) {
+            const isAbove = prof.emaDir === 'ABOVE';
+            for (const cond of prof.emaConditions) {
+              const emaVal = row.emaMap?.[cond] || 0;
+              if (emaVal > 0) {
+                if (isAbove && row.price <= emaVal) return false;
+                if (!isAbove && row.price >= emaVal) return false;
+              }
+            }
+          }
+
+          if (prof.adrEnabled && row.adrV21 < prof.adrMinPct) return false;
+        }
+
+        return true;
       });
+
+      const dirMult = state.sortDir === 'desc' ? -1 : 1;
+      filtered.sort((a, b) => {
+        const va = Number(a[state.sortCol] || 0);
+        const vb = Number(b[state.sortCol] || 0);
+        return (va - vb) * dirMult;
+      });
+
+      memoScreenerKey = cacheKey;
+      memoScreenerRows = filtered;
+      return filtered;
     }
 
     function toggleSort(col) {
@@ -5222,257 +4817,174 @@
         state.sortCol = col;
         state.sortDir = 'desc';
       }
-      ['compositeAdrScore', 'f1AdrMult', 'f2AdrMult', 'f3AdrMult'].forEach((c) => {
-        const arrowEl = document.getElementById(`sort-arrow-${c}`);
-        if (arrowEl) {
-          arrowEl.textContent = c === state.sortCol ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
-        }
+      ['compositeAdrScore', 'f1AdrMult', 'f2AdrMult', 'f3AdrMult'].forEach((k) => {
+        const el = document.getElementById(`sort-arrow-${k}`);
+        if (el) el.textContent = state.sortCol === k ? (state.sortDir === 'desc' ? '↓' : '↑') : '';
       });
       invalidateScreenerMemo();
       renderScreener();
     }
 
-    function renderAdrCellHtml(pctVal, adrMultVal, roleName, tfLabel) {
-      const isPos = pctVal >= 0;
-      const colorCls = isPos ? 'text-ziks-bull' : 'text-ziks-bear';
-      const pctStr = `${isPos ? '+' : ''}${pctVal.toFixed(1)}%`;
-      const multStr = `${adrMultVal >= 0 ? '+' : ''}${adrMultVal.toFixed(1)}×`;
-      const tipText = `${roleName} (${tfLabel}): ${pctStr} raw change · ${multStr} ADR normalized`;
-      return `
-        <td class="py-1 px-1.5 text-right font-mono leading-tight" title="${tipText}">
-          <div class="text-[10px] font-bold ${colorCls}">${pctStr}</div>
-          <div class="text-[9px] text-ziks-muted">${multStr}</div>
-        </td>
-      `;
-    }
-
     function renderScreener() {
+      const rows = getFilteredSortedScreenerRows();
       const tbody = document.getElementById('screener-tbody');
       const countEl = document.getElementById('screener-row-count');
-      const hObj = state.horizons[state.activeHorizon] || DEFAULT_HORIZONS.M;
+      if (countEl) countEl.textContent = String(rows.length);
 
-      const currentKey = buildScreenerMemoKey();
-      let filtered = [];
-
-      if (screenerMemo.key === currentKey) {
-        filtered = screenerMemo.rows;
-      } else {
-        let rawList = [];
-        const isCustom = state.universe.startsWith('CUSTOM:');
-        if (isCustom) {
-          const cs = state.customScreeners.find((c) => c.id === state.universe);
-          const allMap = new Map();
-          ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS'].forEach((u) => {
-            (state.cache[u] || []).forEach((a) => allMap.set(a.symbol, a));
-          });
-          rawList = (cs?.symbols || []).map((s) => allMap.get(s)).filter(Boolean);
-        } else {
-          rawList = state.cache[state.universe] || [];
-        }
-
-        const calculated = rawList.map(calculateEvcMetrics);
-        filtered = calculated.filter(passesActiveMarketProfile);
-
-        if (state.preset === 'S01') filtered = filtered.filter((r) => r.s01Match);
-        else if (state.preset === 'S02') filtered = filtered.filter((r) => r.s02Match);
-        else if (state.preset === 'S03') filtered = filtered.filter((r) => r.s03Match);
-        else if (state.preset === 'S04') filtered = filtered.filter((r) => r.s04Match);
-
-        filtered.sort((a, b) => {
-          const valA = a[state.sortCol] ?? 0;
-          const valB = b[state.sortCol] ?? 0;
-          return state.sortDir === 'desc' ? valB - valA : valA - valB;
-        });
-
-        screenerMemo = { key: currentKey, rows: filtered };
-      }
-
-      if (countEl) countEl.textContent = `${filtered.length}`;
-
-      if (filtered.length === 0) {
+      if (!rows.length) {
         tbody.innerHTML = `
           <tr>
-            <td colspan="4" class="py-6 px-3 text-center">
-              <div class="text-xs font-medium text-ziks-muted mb-1">
-                ${isLoading ? 'Loading market data...' : 'No symbols match active filters'}
-              </div>
-              ${!isLoading ? `<button type="button" onclick="resetCurrentMarketSettings()" class="px-2.5 py-1 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-ziks-border text-[10px] font-mono text-[#699bff] cursor-pointer">Reset Filters</button>` : ''}
+            <td colspan="4" class="py-8 px-3 text-center text-[11px] text-ziks-muted">
+              No symbols match current filters.<br/>
+              <button type="button" onclick="selectPreset('ALL'); resetCurrentMarketSettings();" class="mt-2 px-2.5 py-1 rounded-[3px] bg-[#2962ff] text-white font-mono text-[10px] font-bold cursor-pointer">Reset Filters</button>
             </td>
           </tr>
         `;
         return;
       }
 
-      const isCustom = state.universe.startsWith('CUSTOM:');
-      const wl = getActiveProWatchlist();
-      const wlSet = new Set(wl.items.filter((i) => i.type === 'symbol').map((i) => i.symbol));
-
-      tbody.innerHTML = filtered.map((row) => {
-        const isSelected = state.selectedSymbol === row.symbol;
-        const inWl = wlSet.has(row.symbol);
-        const starCls = inWl ? 'text-amber-400' : 'text-ziks-muted/35 hover:text-amber-300';
-        const venueTag = row.bestExchange === 'BINANCE' ? 'BN' : (row.bestExchange || '');
+      tbody.innerHTML = rows.slice(0, 120).map((r) => {
+        const isSelected = state.selectedSymbol === r.symbol;
+        const f1Cls = r.f1Pct >= 0 ? 'text-ziks-bull' : 'text-ziks-bear';
+        const f2Cls = r.f2Pct >= 0 ? 'text-ziks-bull' : 'text-ziks-bear';
+        const f3Cls = r.f3Pct >= 0 ? 'text-ziks-bull' : 'text-ziks-bear';
 
         return `
           <tr
-            data-scr-row="${row.symbol}"
-            onclick="selectAssetForChart('${row.symbol}', true)"
-            class="group cursor-pointer transition ${isSelected ? 'bg-[#2962ff]/20' : 'hover:bg-ziks-hover'}"
+            onclick="selectAssetForChart('${r.symbol}')"
+            class="group cursor-pointer transition-colors ${
+              isSelected ? 'bg-[#2962ff]/20 border-l-2 border-l-[#2962ff]' : 'hover:bg-ziks-hover'
+            }"
           >
-            <td class="py-1 px-2 sticky left-0 z-10 ${isSelected ? 'bg-[#18233c]' : 'bg-ziks-panel group-hover:bg-ziks-hover'}">
+            <td class="py-1.5 px-2 sticky left-0 ${isSelected ? 'bg-[#16223b]' : 'bg-ziks-panel group-hover:bg-ziks-hover'}">
               <div class="flex items-center justify-between gap-1">
-                <div class="flex items-center gap-1 min-w-0">
-                  <button
-                    type="button"
-                    onclick="toggleWatchlist('${row.symbol}', event)"
-                    title="${inWl ? 'Remove from Watchlist' : 'Add to Watchlist'}"
-                    class="text-[11px] leading-none shrink-0 cursor-pointer ${starCls}"
-                  >★</button>
-                  <div class="min-w-0 leading-tight">
-                    <div class="flex items-center gap-1">
-                      <span class="font-mono font-bold text-[11px] text-white truncate">${displayPairName(row.symbol)}</span>
-                      ${venueTag ? `<span class="px-1 rounded-[2px] bg-ziks-bg border border-ziks-border font-mono text-[8px] text-ziks-muted">${venueTag}</span>` : ''}
-                    </div>
-                    <div class="text-[9px] font-mono text-ziks-muted truncate">
-                      ADR <span class="text-amber-300/90">${row.adrV21.toFixed(1)}%</span> · ${formatCompactVol(row.vol24Usd)}
-                    </div>
-                  </div>
-                </div>
-                ${isCustom ? `
-                  <button
-                    type="button"
-                    onclick="removeSymbolFromCustomScreener('${row.symbol}', event)"
-                    title="Remove from Custom Screener"
-                    class="opacity-0 group-hover:opacity-100 text-[10px] text-ziks-muted hover:text-[#f23645] px-1 cursor-pointer"
-                  >✕</button>
-                ` : ''}
+                <span class="font-mono font-bold text-white truncate">${formatDisplayPairName(r.symbol)}</span>
+                <button
+                  type="button"
+                  onclick="event.stopPropagation(); addSymbolToActiveWatchlist('${r.symbol}');"
+                  title="Add to Watchlist"
+                  class="opacity-0 group-hover:opacity-100 text-[10px] font-mono text-[#699bff] hover:text-white px-0.5 cursor-pointer"
+                >+</button>
+              </div>
+              <div class="flex items-center gap-1 mt-0.5 text-[9px] font-mono text-ziks-muted">
+                <span>${r.price > 0 ? formatPriceSmart(r.price) : '—'}</span>
+                <span>·</span>
+                <span>ADR ${Number(r.adrV21 || 0).toFixed(1)}%</span>
               </div>
             </td>
-            ${renderAdrCellHtml(row.f1Pct, row.f1AdrMult, 'F1 Context', hObj.c)}
-            ${renderAdrCellHtml(row.f2Pct, row.f2AdrMult, 'F2 Validation', hObj.v)}
-            ${renderAdrCellHtml(row.f3Pct, row.f3AdrMult, 'F3 Entry', hObj.e)}
+
+            <td class="py-1.5 px-1.5 text-right font-mono">
+              <div class="font-semibold ${f1Cls}">${r.f1Pct >= 0 ? '+' : ''}${r.f1Pct.toFixed(2)}%</div>
+              <div class="text-[9px] text-ziks-muted">${r.f1AdrMult.toFixed(1)}x</div>
+            </td>
+
+            <td class="py-1.5 px-1.5 text-right font-mono">
+              <div class="font-semibold ${f2Cls}">${r.f2Pct >= 0 ? '+' : ''}${r.f2Pct.toFixed(2)}%</div>
+              <div class="text-[9px] text-ziks-muted">${r.f2AdrMult.toFixed(1)}x</div>
+            </td>
+
+            <td class="py-1.5 px-1.5 text-right font-mono">
+              <div class="font-semibold ${f3Cls}">${r.f3Pct >= 0 ? '+' : ''}${r.f3Pct.toFixed(2)}%</div>
+              <div class="text-[9px] text-ziks-muted">${r.f3AdrMult.toFixed(1)}x</div>
+            </td>
           </tr>
         `;
       }).join('');
     }
 
     // =========================================================================
-    // 16. MOBILE NAVIGATION (< 1024px)
+    // 12. HOVER TOOLTIPS, MOBILE NAVIGATION & FORMATTERS
     // =========================================================================
-    let activeMobileTab = 'chart';
+    function bindEvcHoverTooltips() {
+      const tipBox = document.getElementById('evc-hover-tooltip');
+      if (!tipBox) return;
 
-    function switchMobileView(tab) {
-      activeMobileTab = tab;
-      if (window.innerWidth >= 1024) return;
+      const tipDescriptions = {
+        S01: '<strong class="text-white">S01 · Class-A Trend Leaders</strong><br/>Strong C-timeframe trend (&ge;1.2x ADR) aligned with V-structure and fresh E-impulse (&ge;0.4x ADR).',
+        S02: '<strong class="text-white">S02 · Orderly Pullback / Re-Accumulation</strong><br/>Dominant C-trend (&ge;1.0x ADR) pausing or pulling back lightly on Validation (V) within 1.5x ADR.',
+        S03: '<strong class="text-white">S03 · Multi-Timeframe Alignment</strong><br/>Synchronized directional expansion across Context (F1), Validation (F2), and Entry (F3).',
+        S04: '<strong class="text-amber-300">S04 · Tight Squeeze &amp; Breakout</strong><br/>Low-volatility compression on Validation (&le;1.2x ADR) with an emerging Entry breakout (&ge;0.5x ADR).'
+      };
 
-      const leftSidebar = document.getElementById('left-sidebar');
-      const wlPanel = document.getElementById('watchlist-panel');
-      const scrPanel = document.getElementById('screener-panel');
-      const rightChart = document.getElementById('right-chart-workspace');
-
-      document.querySelectorAll('.mobile-nav-btn').forEach((btn) => {
-        const isTarget = btn.getAttribute('data-mobile-tab') === tab;
-        btn.classList.toggle('text-[#2962ff]', isTarget);
-        btn.classList.toggle('font-semibold', isTarget);
-        btn.classList.toggle('text-ziks-muted', !isTarget);
+      document.querySelectorAll('[data-evc-tip]').forEach((el) => {
+        el.addEventListener('mouseenter', () => {
+          const key = el.getAttribute('data-evc-tip');
+          if (!tipDescriptions[key]) return;
+          tipBox.innerHTML = tipDescriptions[key];
+          tipBox.classList.remove('hidden');
+          const rect = el.getBoundingClientRect();
+          tipBox.style.left = `${Math.min(window.innerWidth - 305, Math.max(8, rect.left))}px`;
+          tipBox.style.top = `${rect.bottom + 6}px`;
+        });
+        el.addEventListener('mouseleave', () => {
+          tipBox.classList.add('hidden');
+        });
       });
-
-      if (tab === 'chart') {
-        leftSidebar.classList.add('hidden');
-        rightChart.classList.remove('hidden');
-        rightChart.classList.add('flex');
-      } else if (tab === 'screener') {
-        rightChart.classList.add('hidden');
-        leftSidebar.classList.remove('hidden');
-        leftSidebar.classList.add('flex');
-        wlPanel.classList.add('hidden');
-        scrPanel.classList.remove('hidden');
-        scrPanel.classList.add('flex');
-      } else if (tab === 'watchlist') {
-        rightChart.classList.add('hidden');
-        leftSidebar.classList.remove('hidden');
-        leftSidebar.classList.add('flex');
-        scrPanel.classList.add('hidden');
-        wlPanel.classList.remove('hidden');
-        wlPanel.classList.add('flex');
-      }
     }
 
     function bindMobileNavigation() {
-      document.querySelectorAll('.mobile-nav-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          switchMobileView(btn.getAttribute('data-mobile-tab'));
+      const buttons = document.querySelectorAll('.mobile-nav-btn');
+      const sidebar = document.getElementById('left-sidebar');
+      const chartArea = document.getElementById('right-chart-workspace');
+      const wlPanel = document.getElementById('watchlist-panel');
+      const scrPanel = document.getElementById('screener-panel');
+
+      const applyMobileTab = (tab) => {
+        if (window.innerWidth >= 1024) {
+          sidebar.classList.remove('hidden');
+          chartArea.classList.remove('hidden');
+          wlPanel.classList.remove('hidden');
+          scrPanel.classList.remove('hidden');
+          return;
+        }
+        buttons.forEach((b) => {
+          const active = b.dataset.mobileTab === tab;
+          b.className = active
+            ? 'mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[#2962ff] font-semibold transition cursor-pointer'
+            : 'mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-ziks-muted hover:text-white font-medium transition cursor-pointer';
         });
+
+        if (tab === 'chart') {
+          sidebar.classList.add('hidden');
+          chartArea.classList.remove('hidden');
+        } else if (tab === 'screener') {
+          chartArea.classList.add('hidden');
+          sidebar.classList.remove('hidden');
+          wlPanel.classList.add('hidden');
+          scrPanel.classList.remove('hidden');
+        } else {
+          chartArea.classList.add('hidden');
+          sidebar.classList.remove('hidden');
+          scrPanel.classList.add('hidden');
+          wlPanel.classList.remove('hidden');
+        }
+      };
+
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => applyMobileTab(btn.dataset.mobileTab));
       });
 
       window.addEventListener('resize', () => {
-        const leftSidebar = document.getElementById('left-sidebar');
-        const wlPanel = document.getElementById('watchlist-panel');
-        const scrPanel = document.getElementById('screener-panel');
-        const rightChart = document.getElementById('right-chart-workspace');
-        if (window.innerWidth >= 1024) {
-          leftSidebar.classList.remove('hidden');
-          leftSidebar.classList.add('flex');
-          wlPanel.classList.remove('hidden');
-          wlPanel.classList.add('flex');
-          scrPanel.classList.remove('hidden');
-          scrPanel.classList.add('flex');
-          rightChart.classList.remove('hidden');
-          rightChart.classList.add('flex');
-        } else {
-          switchMobileView(activeMobileTab);
-        }
+        if (window.innerWidth >= 1024) applyMobileTab('chart');
       });
-
-      if (window.innerWidth < 1024) {
-        switchMobileView('chart');
-      }
     }
 
-    // =========================================================================
-    // 17. SHARED UTILITY FUNCTIONS
-    // =========================================================================
-    function findAssetEverywhere(sym) {
-      if (!sym) return null;
-      const norm = normalizeTerminalSymbol(sym);
-      for (const u of ['CRYPTO', 'TOKEN', 'CFD', 'STOCKS']) {
-        const found = (state.cache[u] || []).find((a) => a.symbol === norm || a.symbol === sym);
-        if (found) return found;
-      }
-      return null;
+    function formatPriceSmart(val) {
+      const n = Number(val);
+      if (!n || isNaN(n)) return '0.00';
+      if (n >= 1000) return n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      if (n >= 1) return n.toFixed(2);
+      if (n >= 0.01) return n.toFixed(4);
+      return n.toFixed(6);
     }
 
-    function escapeHtml(str) {
-      return String(str ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;');
-    }
-
-    function displayPairName(sym) {
-      if (!sym) return '';
-      if (sym.endsWith('-USDT')) return sym.replace('-USDT', '');
-      return sym;
-    }
-
-    function formatPrice(val) {
-      if (val === undefined || val === null || isNaN(val) || val === 0) return '0.00';
-      const abs = Math.abs(val);
-      if (abs >= 1000) return val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      if (abs >= 1) return val.toFixed(3);
-      if (abs >= 0.01) return val.toFixed(4);
-      if (abs >= 0.0001) return val.toFixed(6);
-      return val.toFixed(8);
-    }
-
-    function formatCompactVol(usd) {
-      if (!usd || isNaN(usd)) return '$0';
-      if (usd >= 1e9) return `$${(usd / 1e9).toFixed(1)}B`;
-      if (usd >= 1e6) return `$${(usd / 1e6).toFixed(1)}M`;
-      if (usd >= 1e3) return `$${(usd / 1e3).toFixed(0)}K`;
-      return `$${usd.toFixed(0)}`;
+    function formatCompactUsd(val) {
+      const n = Number(val);
+      if (!n || n <= 0) return '0';
+      if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`;
+      if (n >= 1e6) return `${(n / 1e6).toFixed(0)}M`;
+      if (n >= 1e3) return `${(n / 1e3).toFixed(0)}K`;
+      return n.toFixed(0);
     }
   </script>
 </body>
