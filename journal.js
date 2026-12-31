@@ -34,11 +34,12 @@
   const QUICK_TAGS = [
     'A+ Setup',
     'Clean Flush',
+    'Major Flush',
+    'True Momentum',
     'Low ATR',
     'Chasing',
     'News Spike',
     'Early Exit',
-    'Liquidity Sweep',
     'HTF Aligned'
   ];
   const FIXED_TP_LEVELS = [2, 3, 4, 5, 6, 7, 10];
@@ -91,7 +92,7 @@
         refPrice: 95000
       },
       OTHER: {
-        label: 'Diğer Enstrümanlar',
+        label: 'Other Instruments',
         contractSize: 1,
         commissionType: 'pct_notional',
         commissionPct: 0.04,
@@ -190,7 +191,7 @@
     if (b && typeof b.openCustomDialog === 'function') {
       return await b.openCustomDialog(opts);
     }
-    return window.confirm(opts.desc || opts.title || 'Emin misiniz?');
+    return window.confirm(opts.desc || opts.title || 'Are you sure?');
   }
 
   function getActiveUid() {
@@ -630,13 +631,13 @@
   function compressImageFileOrBlob(blob) {
     return new Promise((resolve, reject) => {
       if (!blob || !blob.type || !blob.type.startsWith('image/')) {
-        return reject(new Error('Geçerli bir görsel dosyası değil'));
+        return reject(new Error('Not a valid image file'));
       }
       const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Görsel okunamadı'));
+      reader.onerror = () => reject(new Error('Failed to read image'));
       reader.onload = () => {
         const img = new Image();
-        img.onerror = () => reject(new Error('Görsel çözümlenemedi'));
+        img.onerror = () => reject(new Error('Failed to decode image'));
         img.onload = () => {
           try {
             const maxW = 1400;
@@ -853,7 +854,7 @@
     const byMmb = buildGroupBreakdown(MMB_STAGES, (t) => t.mmbStage || 'MMB1');
 
     // Bullet insight
-    let bulletInsight = 'Mermi bazlı içgörü üretmek için en az 2 işlem kaydedin.';
+    let bulletInsight = 'Log at least 2 trades to generate bullet-level insights.';
     if (total >= 2) {
       const b3 = byBullet.find((x) => x.key === 'Bullet 3');
       const st = byBullet.find((x) => x.key === 'Stack');
@@ -862,13 +863,13 @@
       const bestPos = activeBullets.slice().sort((a, b) => b.evNetR - a.evNetR)[0];
 
       if (b3 && b3.count > 0 && b3.netR < -0.05) {
-        bulletInsight = `Bullet 3 toplamda ${fmtR(b3.netR)} yazıyor (${b3.count} işlem, WR ${fmtPct(b3.wrExBe)}); 2 mermide kalmak Net R'yi +${Math.abs(b3.netR).toFixed(2)}R artırır.`;
+        bulletInsight = `Bullet 3 is down ${fmtR(b3.netR)} total (${b3.count} trades, WR ${fmtPct(b3.wrExBe)}); capping at 2 bullets improves Net R by +${Math.abs(b3.netR).toFixed(2)}R.`;
       } else if (st && st.count > 0 && st.netR < -0.05) {
-        bulletInsight = `Stack (Ekleme) toplamda ${fmtR(st.netR)} yazıyor (${st.count} işlem); ekleme yapmamak Net R'yi +${Math.abs(st.netR).toFixed(2)}R artırır.`;
+        bulletInsight = `Stack (Add-on) is down ${fmtR(st.netR)} total (${st.count} trades); skipping add-ons improves Net R by +${Math.abs(st.netR).toFixed(2)}R.`;
       } else if (worstNeg) {
-        bulletInsight = `${worstNeg.key} toplamda ${fmtR(worstNeg.netR)} yazıyor (${worstNeg.count} işlem); bu giriş tipini filtrelemek Net R'yi +${Math.abs(worstNeg.netR).toFixed(2)}R artırır.`;
+        bulletInsight = `${worstNeg.key} is down ${fmtR(worstNeg.netR)} total (${worstNeg.count} trades); filtering this entry type improves Net R by +${Math.abs(worstNeg.netR).toFixed(2)}R.`;
       } else if (bestPos) {
-        bulletInsight = `En verimli giriş tipi ${bestPos.key}: ${bestPos.count} işlemde ${fmtR(bestPos.netR)} toplam ve ${fmtR(bestPos.evNetR)} ortalama Net EV üretiyor.`;
+        bulletInsight = `Top-performing entry type is ${bestPos.key}: ${fmtR(bestPos.netR)} total across ${bestPos.count} trades (${fmtR(bestPos.evNetR)} avg Net EV).`;
       }
     }
 
@@ -1053,7 +1054,7 @@
     if (!points || points.length <= 1) {
       return `
         <div class="h-[220px] flex items-center justify-center text-xs text-ziks-muted font-mono border border-dashed border-ziks-border rounded-[3px] bg-ziks-bg/50">
-          Equity eğrisi için en az 1 işlem ekleyin
+          Log at least 1 trade to render the equity curve
         </div>
       `;
     }
@@ -1222,11 +1223,11 @@
         </div>
         <div class="text-[9px] text-ziks-muted mb-1">${esc(formatDisplayDate(t.date))} · ${esc(t.mmbStage)} · ${esc(t.bulletType)} · ${esc(t.session)}</div>
         <div class="grid grid-cols-2 gap-x-3 gap-y-0.5 tabular-nums">
-          <span class="text-ziks-muted">İşlem Brüt:</span><span class="text-right text-[#699bff]">${fmtR(m.grossR)}</span>
-          <span class="text-ziks-muted">Sürtünme:</span><span class="text-right text-amber-300">-${m.frictionR.toFixed(2)}R (${fmtUsd(-m.totalFrictionUsd, true)})</span>
-          <span class="text-ziks-muted">İşlem Net:</span><span class="text-right font-bold ${m.netR >= 0 ? 'text-[#089981]' : 'text-[#f23645]'}">${fmtR(m.netR)}</span>
-          <span class="text-ziks-muted">Küm. Brüt:</span><span class="text-right text-[#699bff]">${unit === 'USD' ? fmtUsd(pt.cumGrossUsd) : fmtR(pt.cumGrossR)}</span>
-          <span class="text-ziks-muted">Küm. Net:</span><span class="text-right font-bold text-white">${unit === 'USD' ? fmtUsd(pt.cumNetUsd) : fmtR(pt.cumNetR)}</span>
+          <span class="text-ziks-muted">Trade Gross:</span><span class="text-right text-[#699bff]">${fmtR(m.grossR)}</span>
+          <span class="text-ziks-muted">Friction:</span><span class="text-right text-amber-300">-${m.frictionR.toFixed(2)}R (${fmtUsd(-m.totalFrictionUsd, true)})</span>
+          <span class="text-ziks-muted">Trade Net:</span><span class="text-right font-bold ${m.netR >= 0 ? 'text-[#089981]' : 'text-[#f23645]'}">${fmtR(m.netR)}</span>
+          <span class="text-ziks-muted">Cum. Gross:</span><span class="text-right text-[#699bff]">${unit === 'USD' ? fmtUsd(pt.cumGrossUsd) : fmtR(pt.cumGrossR)}</span>
+          <span class="text-ziks-muted">Cum. Net:</span><span class="text-right font-bold text-white">${unit === 'USD' ? fmtUsd(pt.cumNetUsd) : fmtR(pt.cumNetR)}</span>
         </div>
       `;
       tip.classList.remove('hidden');
@@ -1344,11 +1345,11 @@
           <!-- Drawer Header -->
           <div class="h-[42px] px-3.5 bg-[#0b0e14] border-b border-[#1e2433] flex items-center justify-between shrink-0">
             <div class="flex items-center gap-2">
-              <span class="px-1.5 py-0.5 rounded-[3px] bg-[#2962ff]/20 border border-[#2962ff]/40 font-mono text-[10px] font-bold text-[#699bff]" id="chj-drawer-badge">HIZLI KAYIT</span>
-              <h2 class="text-xs font-bold tracking-wide text-white" id="chj-drawer-title">Trade Journal Kaydı</h2>
+              <span class="px-1.5 py-0.5 rounded-[3px] bg-[#2962ff]/20 border border-[#2962ff]/40 font-mono text-[10px] font-bold text-[#699bff]" id="chj-drawer-badge">QUICK LOG</span>
+              <h2 class="text-xs font-bold tracking-wide text-white" id="chj-drawer-title">Backtest &amp; Live Trade Log</h2>
             </div>
             <div class="flex items-center gap-2">
-              <span class="text-[9px] font-mono text-ziks-muted hidden sm:inline">Alt+J · Ctrl+V Görsel</span>
+              <span class="text-[9px] font-mono text-ziks-muted hidden sm:inline">Alt+J · Ctrl+V Screenshot</span>
               <button type="button" id="chj-drawer-close" class="w-6 h-6 rounded-[3px] hover:bg-[#1c2232] text-ziks-muted hover:text-white flex items-center justify-center cursor-pointer">✕</button>
             </div>
           </div>
@@ -1358,14 +1359,14 @@
             <!-- Row 1: Mode + Direction -->
             <div class="grid grid-cols-2 gap-2.5">
               <div>
-                <span class="chj-label">Mod</span>
+                <span class="chj-label">Mode</span>
                 <div class="grid grid-cols-2 gap-1" id="chj-mode-group">
                   <button type="button" data-val="BACKTEST" class="chj-chip py-1.5 text-center active">BACKTEST</button>
                   <button type="button" data-val="LIVE" class="chj-chip py-1.5 text-center">LIVE</button>
                 </div>
               </div>
               <div>
-                <span class="chj-label">Yön</span>
+                <span class="chj-label">Direction</span>
                 <div class="grid grid-cols-2 gap-1" id="chj-dir-group">
                   <button type="button" data-val="LONG" class="chj-chip py-1.5 text-center active-bull">▲ LONG</button>
                   <button type="button" data-val="SHORT" class="chj-chip py-1.5 text-center">▼ SHORT</button>
@@ -1376,14 +1377,14 @@
             <!-- Row 2: Symbol + Quick Chips + Entry Price -->
             <div>
               <div class="flex items-center justify-between mb-1">
-                <span class="chj-label !mb-0">Parite &amp; Giriş Fiyatı</span>
+                <span class="chj-label !mb-0">Symbol &amp; Entry Price</span>
                 <div class="flex items-center gap-1" id="chj-sym-chips">
                   ${QUICK_SYMBOLS.map((s) => `<button type="button" data-sym="${s}" class="chj-chip !py-0.5 !px-1.5 !text-[9px]">${s}</button>`).join('')}
                 </div>
               </div>
               <div class="grid grid-cols-12 gap-1.5">
                 <input id="chj-symbol" type="text" required placeholder="XAUUSD, US100, BTC-USDT" class="chj-input col-span-7 uppercase font-bold" />
-                <input id="chj-entry-price" type="number" step="any" placeholder="Fiyat (ops.)" class="chj-input col-span-5 tabular-nums" />
+                <input id="chj-entry-price" type="number" step="any" placeholder="Price (opt.)" class="chj-input col-span-5 tabular-nums" />
               </div>
             </div>
 
@@ -1391,14 +1392,14 @@
             <div class="grid grid-cols-12 gap-2">
               <div class="col-span-6">
                 <div class="flex items-center justify-between mb-1">
-                  <span class="chj-label !mb-0">Tarih &amp; Saat</span>
-                  <button type="button" id="chj-date-now-btn" class="text-[9px] font-mono text-[#699bff] hover:underline cursor-pointer">Şimdi</button>
+                  <span class="chj-label !mb-0">Date &amp; Time</span>
+                  <button type="button" id="chj-date-now-btn" class="text-[9px] font-mono text-[#699bff] hover:underline cursor-pointer">Now</button>
                 </div>
                 <input id="chj-date" type="datetime-local" required class="chj-input tabular-nums" />
               </div>
               <div class="col-span-6">
                 <div class="flex items-center justify-between mb-1">
-                  <span class="chj-label !mb-0">E-V-C Zaman Dilimi</span>
+                  <span class="chj-label !mb-0">E-V-C Sequence</span>
                   <button type="button" id="chj-tf-preset-10m" class="text-[9px] font-mono text-[#34d399] hover:underline cursor-pointer">10m/1h/10h</button>
                 </div>
                 <input id="chj-tf-stack" type="text" placeholder="10m / 1h / 10h" class="chj-input" />
@@ -1407,7 +1408,7 @@
 
             <!-- Row 4: MMB Stage -->
             <div>
-              <span class="chj-label">MMB Aşaması</span>
+              <span class="chj-label">MMB Stage</span>
               <div class="grid grid-cols-5 gap-1" id="chj-mmb-group">
                 ${MMB_STAGES.map((m) => `<button type="button" data-val="${m}" class="chj-chip py-1 text-center">${m}</button>`).join('')}
               </div>
@@ -1416,13 +1417,13 @@
             <!-- Row 5: Bullet Type + Session -->
             <div class="grid grid-cols-12 gap-2.5">
               <div class="col-span-7">
-                <span class="chj-label">Mermi / Giriş Tipi</span>
+                <span class="chj-label">Bullet / Entry Type</span>
                 <div class="grid grid-cols-2 gap-1" id="chj-bullet-group">
-                  ${BULLET_TYPES.map((b) => `<button type="button" data-val="${b}" class="chj-chip py-1 text-center">${b === 'Stack' ? 'Stack (Ekleme)' : b}</button>`).join('')}
+                  ${BULLET_TYPES.map((b) => `<button type="button" data-val="${b}" class="chj-chip py-1 text-center">${b === 'Stack' ? 'Stack (Add-on)' : b}</button>`).join('')}
                 </div>
               </div>
               <div class="col-span-5">
-                <span class="chj-label">Seans</span>
+                <span class="chj-label">Session</span>
                 <div class="grid grid-cols-1 gap-1" id="chj-session-group">
                   ${SESSIONS.map((s) => `<button type="button" data-val="${s}" class="chj-chip py-1 text-center">${s}</button>`).join('')}
                 </div>
@@ -1433,22 +1434,25 @@
             <div class="p-2.5 rounded-[3px] bg-[#0b0e14] border border-[#1e2433] space-y-2">
               <div class="grid grid-cols-12 gap-2 items-end">
                 <div class="col-span-7">
-                  <span class="chj-label">Risk % (100k Bazlı)</span>
+                  <div class="flex items-center justify-between mb-1">
+                    <span class="chj-label !mb-0">Risk %</span>
+                    <span id="chj-risk-usd-hint" class="text-[9px] font-mono text-[#34d399] tabular-nums"></span>
+                  </div>
                   <div class="flex flex-wrap gap-1 mb-1.5" id="chj-risk-chips">
                     ${RISK_PRESETS.map((r) => `<button type="button" data-val="${r}" class="chj-chip !px-1.5 !py-0.5 !text-[9px]">${r}%</button>`).join('')}
                   </div>
                   <input id="chj-risk-pct" type="number" step="0.005" min="0.01" max="10" value="0.125" class="chj-input tabular-nums" />
                 </div>
                 <div class="col-span-5">
-                  <span class="chj-label">Stop Mesafesi ($ / Puan)</span>
-                  <input id="chj-stop-dist" type="number" step="any" min="0" placeholder="Örn. 5.0 (ops.)" class="chj-input tabular-nums" />
+                  <span class="chj-label">Stop Distance ($ / pts)</span>
+                  <input id="chj-stop-dist" type="number" step="any" min="0" placeholder="e.g. 5.0 (opt.)" class="chj-input tabular-nums" />
                 </div>
               </div>
 
               <!-- Swap Nights + Friday 3x -->
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#1e2433]">
                 <div class="flex items-center gap-1" id="chj-swap-group">
-                  <span class="text-[9px] font-mono uppercase text-ziks-muted mr-1">Gece Swap:</span>
+                  <span class="text-[9px] font-mono uppercase text-ziks-muted mr-1">Overnight Swap:</span>
                   <button type="button" data-val="0" class="chj-chip !px-2 !py-0.5 active">0</button>
                   <button type="button" data-val="1" class="chj-chip !px-2 !py-0.5">1</button>
                   <button type="button" data-val="2" class="chj-chip !px-2 !py-0.5">2</button>
@@ -1457,7 +1461,7 @@
                 </div>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer text-[10px] font-mono text-amber-300">
                   <input id="chj-friday-swap" type="checkbox" class="accent-amber-400 cursor-pointer" />
-                  <span>Cuma 3x Swap</span>
+                  <span>Fri 3x Swap</span>
                 </label>
               </div>
             </div>
@@ -1465,64 +1469,64 @@
             <!-- Row 7: Realized R + MFE R -->
             <div class="grid grid-cols-2 gap-2.5">
               <div class="p-2 rounded-[3px] bg-[#0b0e14] border border-[#1e2433]">
-                <span class="chj-label">Gerçekleşen R (Realized)</span>
+                <span class="chj-label">Realized R</span>
                 <div class="flex flex-wrap gap-1 mb-1.5" id="chj-realized-chips">
                   ${REALIZED_R_PRESETS.map((v) => `<button type="button" data-val="${v}" class="chj-chip !px-1.5 !py-0.5 !text-[9px]">${v === 0 ? '0 (BE)' : (v > 0 ? `+${v}` : v)}</button>`).join('')}
                 </div>
-                <input id="chj-realized-r" type="number" step="0.05" required placeholder="Örn. 7.1 veya -1" class="chj-input tabular-nums font-bold text-white" />
+                <input id="chj-realized-r" type="number" step="0.05" required placeholder="e.g. 7.1 or -1" class="chj-input tabular-nums font-bold text-white" />
               </div>
 
               <div class="p-2 rounded-[3px] bg-[#0b0e14] border border-[#1e2433]">
-                <span class="chj-label text-[#34d399]">MFE R (Görülen Maks. R)</span>
+                <span class="chj-label text-[#34d399]">MFE R (Max Favorable)</span>
                 <div class="flex flex-wrap gap-1 mb-1.5" id="chj-mfe-chips">
                   ${MFE_R_PRESETS.map((v) => `<button type="button" data-val="${v}" class="chj-chip !px-1.5 !py-0.5 !text-[9px]">${v}R</button>`).join('')}
                 </div>
-                <input id="chj-mfe-r" type="number" step="0.05" min="0" placeholder="Örn. 5.5" class="chj-input tabular-nums font-bold text-[#34d399]" />
+                <input id="chj-mfe-r" type="number" step="0.05" min="0" placeholder="e.g. 5.5" class="chj-input tabular-nums font-bold text-[#34d399]" />
               </div>
             </div>
 
             <!-- Live Friction & Net R Preview Strip -->
             <div id="chj-friction-preview" class="px-2.5 py-2 rounded-[3px] bg-[#171c29] border border-[#2a3246] font-mono text-[10px] tabular-nums flex flex-wrap items-center justify-between gap-2">
               <span class="text-ziks-muted">Lot: —</span>
-              <span class="text-amber-300">Maliyet: —</span>
+              <span class="text-amber-300">Friction: —</span>
               <span class="font-bold text-white">Net: —</span>
             </div>
 
             <!-- Row 8: Screenshot Upload / Ctrl+V Dropzone -->
             <div>
               <div class="flex items-center justify-between mb-1">
-                <span class="chj-label !mb-0">Grafik Görseli (Ctrl+V Yapıştır / Yükle)</span>
+                <span class="chj-label !mb-0">Chart Screenshot (Ctrl+V Paste / Upload)</span>
                 <span id="chj-img-meta" class="text-[9px] font-mono text-ziks-muted"></span>
               </div>
               <input type="file" id="chj-img-file" accept="image/*" class="hidden" />
               <div id="chj-img-dropzone" class="rounded-[3px] border border-dashed border-[#2a3246] hover:border-[#2962ff] bg-[#0b0e14] p-2.5 text-center cursor-pointer transition">
                 <div id="chj-img-empty" class="py-1.5">
-                  <div class="text-[11px] font-mono text-ziks-text">Panodan <span class="text-[#699bff] font-bold">Ctrl+V</span> yapıştır veya tıkla / sürükle</div>
-                  <div class="text-[9px] text-ziks-muted mt-0.5">Otomatik Canvas sıkıştırma (max 1400px · WebP/JPEG 0.78)</div>
+                  <div class="text-[11px] font-mono text-ziks-text">Press <span class="text-[#699bff] font-bold">Ctrl+V</span> to paste, or click / drag &amp; drop</div>
+                  <div class="text-[9px] text-ziks-muted mt-0.5">Auto Canvas compression (max 1400px · WebP/JPEG 0.78)</div>
                 </div>
                 <div id="chj-img-preview-wrap" class="hidden relative">
                   <img id="chj-img-preview" alt="Setup screenshot" class="w-full max-h-40 object-contain rounded-[2px] border border-[#1e2433]" />
-                  <button type="button" id="chj-img-remove" class="absolute top-1 right-1 px-1.5 py-0.5 rounded-[2px] bg-[#f23645] text-white font-mono text-[9px] font-bold cursor-pointer shadow">Sil ✕</button>
+                  <button type="button" id="chj-img-remove" class="absolute top-1 right-1 px-1.5 py-0.5 rounded-[2px] bg-[#f23645] text-white font-mono text-[9px] font-bold cursor-pointer shadow">Remove ✕</button>
                 </div>
               </div>
             </div>
 
             <!-- Row 9: Tags & Short Note -->
             <div>
-              <span class="chj-label">Kalite / Hata Etiketleri</span>
+              <span class="chj-label">Setup / Execution Tags</span>
               <div class="flex flex-wrap gap-1 mb-2" id="chj-tag-chips">
                 ${QUICK_TAGS.map((tg) => `<button type="button" data-tag="${esc(tg)}" class="chj-chip !px-2 !py-0.5 !text-[9px]">${esc(tg)}</button>`).join('')}
               </div>
-              <textarea id="chj-notes" rows="2" placeholder="Kısa kurulum notu, likidite, psikoloji..." class="chj-input resize-none font-sans text-[11px]"></textarea>
+              <textarea id="chj-notes" rows="2" placeholder="Setup notes, execution, market context..." class="chj-input resize-none font-sans text-[11px]"></textarea>
             </div>
           </form>
 
           <!-- Drawer Footer Actions -->
           <div class="p-3 bg-[#0b0e14] border-t border-[#1e2433] flex items-center justify-between gap-2 shrink-0">
-            <button type="button" id="chj-btn-cancel" class="px-3 py-1.5 rounded-[3px] bg-[#11151f] hover:bg-[#1c2232] border border-[#1e2433] text-[11px] font-semibold text-ziks-muted hover:text-white cursor-pointer">İptal</button>
+            <button type="button" id="chj-btn-cancel" class="px-3 py-1.5 rounded-[3px] bg-[#11151f] hover:bg-[#1c2232] border border-[#1e2433] text-[11px] font-semibold text-ziks-muted hover:text-white cursor-pointer">Cancel</button>
             <div class="flex items-center gap-2">
-              <button type="button" id="chj-btn-save-close" class="px-3 py-1.5 rounded-[3px] bg-[#171c29] hover:bg-[#1c2232] border border-[#2a3246] text-[11px] font-bold text-white cursor-pointer">Kaydet &amp; Kapat</button>
-              <button type="button" id="chj-btn-save-next" class="px-3.5 py-1.5 rounded-[3px] bg-[#089981] hover:bg-[#07826d] text-[11px] font-bold text-white cursor-pointer shadow">Kaydet &amp; Yeni Ekle</button>
+              <button type="button" id="chj-btn-save-close" class="px-3 py-1.5 rounded-[3px] bg-[#171c29] hover:bg-[#1c2232] border border-[#2a3246] text-[11px] font-bold text-white cursor-pointer">Save &amp; Close</button>
+              <button type="button" id="chj-btn-save-next" class="px-3.5 py-1.5 rounded-[3px] bg-[#089981] hover:bg-[#07826d] text-[11px] font-bold text-white cursor-pointer shadow">Save &amp; New</button>
             </div>
           </div>
         </div>
@@ -1538,40 +1542,40 @@
             <div class="flex items-center gap-2">
               <div class="w-6 h-6 rounded-[3px] bg-gradient-to-br from-[#2962ff] to-[#089981] flex items-center justify-center font-black text-[10px] text-white">JR</div>
               <div class="leading-tight">
-                <div class="text-xs font-extrabold tracking-wider text-white">CHAWIES TRADE JOURNAL &amp; 300+ RAPOR</div>
-                <div id="chj-report-subtitle" class="text-[10px] font-mono text-ziks-muted tabular-nums">0 işlem analiz ediliyor</div>
+                <div class="text-xs font-extrabold tracking-wider text-white">CHAWIES TRADE JOURNAL &amp; 300+ REPORT</div>
+                <div id="chj-report-subtitle" class="text-[10px] font-mono text-ziks-muted tabular-nums">0 trades analyzed</div>
               </div>
             </div>
 
             <!-- Tabs -->
             <div class="hidden md:flex items-center bg-[#0b0e14] border border-[#1e2433] rounded-[3px] p-0.5 ml-2 chj-no-print">
-              <button type="button" data-rtab="overview" class="chj-rtab px-2.5 py-1 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer">Analiz &amp; Rapor</button>
-              <button type="button" data-rtab="history" class="chj-rtab px-2.5 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">İşlem Geçmişi</button>
-              <button type="button" data-rtab="settings" class="chj-rtab px-2.5 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">Maliyet Profilleri</button>
+              <button type="button" data-rtab="overview" class="chj-rtab px-2.5 py-1 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer">Analytics &amp; Report</button>
+              <button type="button" data-rtab="history" class="chj-rtab px-2.5 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">Trade History</button>
+              <button type="button" data-rtab="settings" class="chj-rtab px-2.5 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted hover:text-white cursor-pointer">Cost Profiles</button>
             </div>
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0 chj-no-print">
-            <button type="button" id="chj-rep-add-btn" class="h-[26px] px-2.5 rounded-[3px] bg-[#089981] hover:bg-[#07826d] text-white font-mono text-[10px] font-bold cursor-pointer">+ Yeni İşlem</button>
-            <button type="button" id="chj-rep-export-json" title="Tam Yedek (JSON + Görseller)" class="h-[26px] px-2 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#2a3246] text-ziks-text hover:text-white font-mono text-[10px] font-semibold cursor-pointer">Export JSON</button>
-            <button type="button" id="chj-rep-import-json" title="JSON Yedekten Geri Yükle" class="h-[26px] px-2 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#2a3246] text-ziks-text hover:text-white font-mono text-[10px] font-semibold cursor-pointer">Import JSON</button>
-            <button type="button" id="chj-rep-export-csv" title="CSV Olarak İndir" class="h-[26px] px-2 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#2a3246] text-ziks-text hover:text-white font-mono text-[10px] font-semibold cursor-pointer">CSV</button>
-            <button type="button" id="chj-rep-print-pdf" title="Yazdır / PDF Rapor" class="h-[26px] px-2 rounded-[3px] bg-[#2962ff]/20 hover:bg-[#2962ff] border border-[#2962ff]/50 text-[#699bff] hover:text-white font-mono text-[10px] font-bold cursor-pointer">Print / PDF</button>
-            <button type="button" id="chj-rep-close" title="Kapat (ESC)" class="h-[26px] w-[26px] rounded-[3px] bg-[#0b0e14] hover:bg-[#f23645] border border-[#2a3246] text-ziks-muted hover:text-white font-mono text-xs flex items-center justify-center cursor-pointer">✕</button>
+            <button type="button" id="chj-rep-add-btn" class="h-[26px] px-2.5 rounded-[3px] bg-[#089981] hover:bg-[#07826d] text-white font-mono text-[10px] font-bold cursor-pointer">+ New Trade</button>
+            <button type="button" id="chj-rep-export-json" title="Full Backup (JSON + Screenshots)" class="h-[26px] px-2 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#2a3246] text-ziks-text hover:text-white font-mono text-[10px] font-semibold cursor-pointer">Export JSON</button>
+            <button type="button" id="chj-rep-import-json" title="Restore from JSON Backup" class="h-[26px] px-2 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#2a3246] text-ziks-text hover:text-white font-mono text-[10px] font-semibold cursor-pointer">Import JSON</button>
+            <button type="button" id="chj-rep-export-csv" title="Export as CSV" class="h-[26px] px-2 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#2a3246] text-ziks-text hover:text-white font-mono text-[10px] font-semibold cursor-pointer">CSV</button>
+            <button type="button" id="chj-rep-print-pdf" title="Print / PDF Report" class="h-[26px] px-2 rounded-[3px] bg-[#2962ff]/20 hover:bg-[#2962ff] border border-[#2962ff]/50 text-[#699bff] hover:text-white font-mono text-[10px] font-bold cursor-pointer">Print / PDF</button>
+            <button type="button" id="chj-rep-close" title="Close (ESC)" class="h-[26px] w-[26px] rounded-[3px] bg-[#0b0e14] hover:bg-[#f23645] border border-[#2a3246] text-ziks-muted hover:text-white font-mono text-xs flex items-center justify-center cursor-pointer">✕</button>
           </div>
         </div>
 
         <!-- Mobile Tabs Bar -->
         <div class="flex md:hidden items-center bg-[#0b0e14] border-b border-[#1e2433] p-1 gap-1 chj-no-print">
-          <button type="button" data-rtab="overview" class="chj-rtab flex-1 py-1 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer">Analiz</button>
-          <button type="button" data-rtab="history" class="chj-rtab flex-1 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted cursor-pointer">Geçmiş</button>
-          <button type="button" data-rtab="settings" class="chj-rtab flex-1 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted cursor-pointer">Maliyetler</button>
+          <button type="button" data-rtab="overview" class="chj-rtab flex-1 py-1 rounded-[2px] font-mono text-[10px] font-bold bg-[#2962ff] text-white cursor-pointer">Analytics</button>
+          <button type="button" data-rtab="history" class="chj-rtab flex-1 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted cursor-pointer">History</button>
+          <button type="button" data-rtab="settings" class="chj-rtab flex-1 py-1 rounded-[2px] font-mono text-[10px] font-bold text-ziks-muted cursor-pointer">Costs</button>
         </div>
 
         <!-- Global Filter Bar -->
         <div id="chj-filter-bar" class="px-4 py-2 bg-[#11151f]/80 border-b border-[#1e2433] flex flex-wrap items-center gap-2 shrink-0 text-[10px] font-mono chj-no-print">
           <div class="flex items-center gap-1">
-            <span class="text-ziks-muted">MOD:</span>
+            <span class="text-ziks-muted">MODE:</span>
             <select id="chj-flt-mode" class="chj-input !w-auto !py-1 !text-[10px]">
               <option value="ALL">ALL</option>
               <option value="BACKTEST">BACKTEST</option>
@@ -1579,13 +1583,13 @@
             </select>
           </div>
           <div class="flex items-center gap-1">
-            <span class="text-ziks-muted">PARİTE:</span>
+            <span class="text-ziks-muted">SYMBOL:</span>
             <select id="chj-flt-symbol" class="chj-input !w-auto !py-1 !text-[10px]">
               <option value="ALL">ALL</option>
             </select>
           </div>
           <div class="flex items-center gap-1">
-            <span class="text-ziks-muted">SEANS:</span>
+            <span class="text-ziks-muted">SESSION:</span>
             <select id="chj-flt-session" class="chj-input !w-auto !py-1 !text-[10px]">
               <option value="ALL">ALL</option>
               <option value="Asia">Asia</option>
@@ -1601,13 +1605,13 @@
             </select>
           </div>
           <div class="flex items-center gap-1">
-            <span class="text-ziks-muted">TARİH:</span>
+            <span class="text-ziks-muted">DATE:</span>
             <input id="chj-flt-from" type="date" class="chj-input !w-auto !py-0.5 !text-[10px]" />
             <span class="text-ziks-muted">–</span>
             <input id="chj-flt-to" type="date" class="chj-input !w-auto !py-0.5 !text-[10px]" />
           </div>
-          <input id="chj-flt-search" type="text" placeholder="Not / etiket ara..." class="chj-input !w-36 !py-1 !text-[10px]" />
-          <button type="button" id="chj-flt-reset" class="px-2 py-1 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#1e2433] text-ziks-muted hover:text-white cursor-pointer">Sıfırla</button>
+          <input id="chj-flt-search" type="text" placeholder="Search notes / tags..." class="chj-input !w-36 !py-1 !text-[10px]" />
+          <button type="button" id="chj-flt-reset" class="px-2 py-1 rounded-[3px] bg-[#0b0e14] hover:bg-[#1c2232] border border-[#1e2433] text-ziks-muted hover:text-white cursor-pointer">Reset</button>
         </div>
 
         <!-- Scrollable Dashboard Body -->
@@ -1622,9 +1626,9 @@
       <div id="chj-lightbox-modal" class="hidden fixed inset-0 z-[96] bg-black/90 backdrop-blur-xs flex items-center justify-center p-4">
         <div class="w-full max-w-6xl max-h-[94vh] bg-[#11151f] border border-[#2a3246] rounded-[3px] shadow-2xl flex flex-col overflow-hidden">
           <div class="h-[38px] px-3 bg-[#0b0e14] border-b border-[#1e2433] flex items-center justify-between gap-2 shrink-0">
-            <div id="chj-lb-title" class="font-mono text-xs font-bold text-white truncate">Trade Detayı</div>
+            <div id="chj-lb-title" class="font-mono text-xs font-bold text-white truncate">Trade Details</div>
             <div class="flex items-center gap-2 shrink-0">
-              <button type="button" id="chj-lb-edit" class="px-2.5 py-1 rounded-[3px] bg-[#2962ff] hover:bg-[#1e53e5] text-white font-mono text-[10px] font-bold cursor-pointer">Düzenle</button>
+              <button type="button" id="chj-lb-edit" class="px-2.5 py-1 rounded-[3px] bg-[#2962ff] hover:bg-[#1e53e5] text-white font-mono text-[10px] font-bold cursor-pointer">Edit</button>
               <button type="button" id="chj-lb-close" class="w-6 h-6 rounded-[3px] hover:bg-[#1c2232] text-ziks-muted hover:text-white flex items-center justify-center cursor-pointer">✕</button>
             </div>
           </div>
@@ -1684,7 +1688,7 @@
       imgEl.src = jState.draftImageDataUrl;
       emptyEl.classList.add('hidden');
       wrapEl.classList.remove('hidden');
-      if (metaEl) metaEl.textContent = jState.draftImageInfo || 'Görsel hazır';
+      if (metaEl) metaEl.textContent = jState.draftImageInfo || 'Image ready';
     } else {
       imgEl.removeAttribute('src');
       emptyEl.classList.remove('hidden');
@@ -1733,11 +1737,16 @@
     if (!el) return;
     const draft = readFormDraftTrade();
     const m = computeTradeMetrics(draft);
+    const riskHint = document.getElementById('chj-risk-usd-hint');
+    if (riskHint) {
+      const accK = m.accountSize >= 1000 ? `$${(m.accountSize / 1000).toFixed(m.accountSize % 1000 === 0 ? 0 : 1)}k` : fmtUsd(m.accountSize, false);
+      riskHint.textContent = `${fmtUsd(m.riskUsd, false)} / ${accK}`;
+    }
     const netCls = m.netR >= 0 ? 'text-[#089981]' : 'text-[#f23645]';
-    const estTag = m.isEstimatedStop ? ' (vars. stop)' : '';
+    const estTag = m.isEstimatedStop ? ' (est. stop)' : '';
     el.innerHTML = `
       <span class="text-ziks-muted">Lot: <b class="text-white">${m.lots > 0 ? m.lots.toFixed(2) : '—'}</b>${estTag} · Risk: <b class="text-white">${fmtUsd(m.riskUsd, false)}</b></span>
-      <span class="text-amber-300">Maliyet: -${m.frictionR.toFixed(2)}R (${fmtUsd(-m.totalFrictionUsd, true)})</span>
+      <span class="text-amber-300">Friction: -${m.frictionR.toFixed(2)}R (${fmtUsd(-m.totalFrictionUsd, true)})</span>
       <span class="font-bold ${netCls}">Net: ${fmtR(m.netR)} (${fmtUsd(m.netUsd)})</span>
     `;
   }
@@ -1758,10 +1767,10 @@
 
     const ctx = getTerminalContext(options.symbol || null, options.paneIdx !== undefined ? options.paneIdx : null);
 
-    document.getElementById('chj-drawer-badge').textContent = editTrade ? 'DÜZENLE' : 'HIZLI KAYIT';
+    document.getElementById('chj-drawer-badge').textContent = editTrade ? 'EDIT' : 'QUICK LOG';
     document.getElementById('chj-drawer-title').textContent = editTrade
-      ? `İşlem Düzenle (${canonicalSymbol(editTrade.symbol)})`
-      : 'Backtest & Live Trade Kaydı';
+      ? `Edit Trade (${canonicalSymbol(editTrade.symbol)})`
+      : 'Backtest & Live Trade Log';
 
     const mode = editTrade ? editTrade.mode : (jState.prefs.lastMode || 'BACKTEST');
     const dir = editTrade ? editTrade.direction : (options.direction || ctx.direction || 'LONG');
@@ -1804,14 +1813,14 @@
 
     jState.draftTags = editTrade && Array.isArray(editTrade.tags) ? editTrade.tags.slice() : [];
     jState.draftImageDataUrl = editTrade ? (editTrade.imageDataUrl || '') : '';
-    jState.draftImageInfo = jState.draftImageDataUrl ? 'Kayıtlı görsel' : '';
+    jState.draftImageInfo = jState.draftImageDataUrl ? 'Saved screenshot' : '';
     syncTagChipsUI();
     syncImagePreviewUI();
     updateDrawerFrictionPreview();
 
     const saveNextBtn = document.getElementById('chj-btn-save-next');
     if (saveNextBtn) {
-      saveNextBtn.textContent = editTrade ? 'Güncelle & Kapat' : 'Kaydet & Yeni Ekle';
+      saveNextBtn.textContent = editTrade ? 'Update & Close' : 'Save & New';
     }
 
     document.getElementById('chj-drawer-backdrop').classList.remove('hidden');
@@ -1832,7 +1841,7 @@
   async function saveDraftTrade(keepOpenForNext) {
     const realizedRaw = document.getElementById('chj-realized-r')?.value;
     if (realizedRaw === '' || realizedRaw === null || isNaN(parseFloat(realizedRaw))) {
-      notify('Lütfen Gerçekleşen R değerini girin veya hızlı butonlardan seçin.', 'warn');
+      notify('Please enter Realized R or select a quick preset.', 'warn');
       document.getElementById('chj-realized-r')?.focus();
       return;
     }
@@ -1853,7 +1862,7 @@
     try {
       await idbPutTrade(record);
     } catch (err) {
-      notify(`IndexedDB kayıt hatası: ${err?.message || err}`, 'error');
+      notify(`IndexedDB save error: ${err?.message || err}`, 'error');
       return;
     }
 
@@ -1885,7 +1894,7 @@
     if (jState.reportOpen) renderReportDashboard();
 
     notify(
-      `${isEdit ? 'Güncellendi' : 'Kaydedildi'}: ${record.symbol} ${record.direction} · Brüt ${fmtR(m.grossR)} → Net ${fmtR(m.netR)} (#${jState.trades.length})`,
+      `${isEdit ? 'Updated' : 'Saved'}: ${record.symbol} ${record.direction} · Gross ${fmtR(m.grossR)} → Net ${fmtR(m.netR)} (#${jState.trades.length})`,
       m.netR >= 0 ? 'success' : 'info'
     );
 
@@ -1918,9 +1927,9 @@
       jState.draftImageDataUrl = dataUrl;
       jState.draftImageInfo = info;
       syncImagePreviewUI();
-      notify(`Görsel sıkıştırıldı (${info})`, 'success');
+      notify(`Screenshot compressed (${info})`, 'success');
     } catch (err) {
-      notify(err?.message || 'Görsel işlenemedi', 'error');
+      notify(err?.message || 'Failed to process image', 'error');
     }
   }
 
@@ -2153,7 +2162,7 @@
     const stats = computeAnalytics(filtered);
 
     if (subEl) {
-      subEl.textContent = `${filtered.length} / ${jState.trades.length} işlem · Net: ${fmtR(stats.sumNetR)} (${fmtUsd(stats.sumNetUsd)}) · Hesap: ${fmtUsd(jState.settings.accountSize, false)}`;
+      subEl.textContent = `${filtered.length} / ${jState.trades.length} trades · Net: ${fmtR(stats.sumNetR)} (${fmtUsd(stats.sumNetUsd)}) · Account: ${fmtUsd(jState.settings.accountSize, false)}`;
     }
 
     if (jState.activeReportTab === 'settings') {
@@ -2195,7 +2204,7 @@
       <div class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2.5 font-mono tabular-nums">
         <!-- 1. Total Trades & 300 Goal -->
         <div class="chj-card p-3 flex flex-col justify-between">
-          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Toplam İşlem</div>
+          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Total Trades</div>
           <div class="flex items-baseline justify-between mt-1">
             <span class="text-lg font-bold text-white">${s.total}</span>
             <span class="text-[10px] text-[#699bff]">/ ${TARGET_TRADE_GOAL}</span>
@@ -2212,49 +2221,49 @@
         <div class="chj-card p-3 flex flex-col justify-between">
           <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Win Rate %</div>
           <div class="text-lg font-bold ${s.wrExBe >= 40 ? 'text-[#089981]' : 'text-white'} mt-1">${fmtPct(s.wrExBe)}</div>
-          <div class="text-[9px] text-ziks-muted mt-1">BE hariç · BE dahil: <span class="text-ziks-text">${fmtPct(s.wrIncBe)}</span></div>
+          <div class="text-[9px] text-ziks-muted mt-1">Excl. BE · Incl. BE: <span class="text-ziks-text">${fmtPct(s.wrIncBe)}</span></div>
         </div>
 
         <!-- 3. Avg Win / Avg Loss -->
         <div class="chj-card p-3 flex flex-col justify-between">
-          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Ort. Kazanç / Kayıp</div>
+          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Avg Win / Avg Loss</div>
           <div class="text-sm font-bold mt-1">
             <span class="text-[#089981]">+${s.avgWinNetR.toFixed(2)}R</span>
             <span class="text-ziks-muted mx-0.5">/</span>
             <span class="text-[#f23645]">-${s.avgLossNetR.toFixed(2)}R</span>
           </div>
-          <div class="text-[9px] text-ziks-muted mt-1">Brüt: +${s.avgWinGrossR.toFixed(2)} / -${s.avgLossGrossR.toFixed(2)} · MFE ${s.avgMfeR.toFixed(2)}R</div>
+          <div class="text-[9px] text-ziks-muted mt-1">Gross: +${s.avgWinGrossR.toFixed(2)} / -${s.avgLossGrossR.toFixed(2)} · MFE ${s.avgMfeR.toFixed(2)}R</div>
         </div>
 
         <!-- 4. EV / Expectancy -->
         <div class="chj-card p-3 flex flex-col justify-between">
-          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Beklenen Değer (EV)</div>
+          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Expectancy (EV)</div>
           <div class="text-lg font-bold ${s.evNetR >= 0 ? 'text-[#089981]' : 'text-[#f23645]'} mt-1">${fmtR(s.evNetR)}</div>
-          <div class="text-[9px] text-ziks-muted mt-1">Brüt EV: <span class="text-[#699bff]">${fmtR(s.evGrossR)}</span></div>
+          <div class="text-[9px] text-ziks-muted mt-1">Gross EV: <span class="text-[#699bff]">${fmtR(s.evGrossR)}</span></div>
         </div>
 
         <!-- 5. Profit Factor -->
         <div class="chj-card p-3 flex flex-col justify-between">
           <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Profit Factor (Net)</div>
           <div class="text-lg font-bold ${s.pfNet >= 1.5 ? 'text-[#089981]' : (s.pfNet >= 1 ? 'text-amber-300' : 'text-[#f23645]')} mt-1">${pfStr}</div>
-          <div class="text-[9px] text-ziks-muted mt-1">Brüt PF: <span class="text-ziks-text">${pfGrossStr}</span></div>
+          <div class="text-[9px] text-ziks-muted mt-1">Gross PF: <span class="text-ziks-text">${pfGrossStr}</span></div>
         </div>
 
         <!-- 6. Total Gross vs Net R & $ -->
         <div class="chj-card p-3 flex flex-col justify-between">
-          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Toplam Net R / Brüt</div>
+          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Total Net R / Gross</div>
           <div class="text-lg font-bold ${s.sumNetR >= 0 ? 'text-[#089981]' : 'text-[#f23645]'} mt-1">${fmtR(s.sumNetR)}</div>
           <div class="text-[9px] text-ziks-muted mt-1">
-            Brüt <span class="text-[#699bff]">${fmtR(s.sumGrossR)}</span> · Maliyet <span class="text-amber-300">-${s.sumFrictionR.toFixed(2)}R</span>
+            Gross <span class="text-[#699bff]">${fmtR(s.sumGrossR)}</span> · Friction <span class="text-amber-300">-${s.sumFrictionR.toFixed(2)}R</span>
           </div>
           <div class="text-[9px] font-bold ${s.sumNetUsd >= 0 ? 'text-[#34d399]' : 'text-[#f23645]'}">${fmtUsd(s.sumNetUsd)} (${fmtPct(s.netReturnPct, 2, true)})</div>
         </div>
 
         <!-- 7. Max Loss Streak & Max DD -->
         <div class="chj-card p-3 flex flex-col justify-between">
-          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Max DD &amp; Stop Serisi</div>
+          <div class="text-[9px] uppercase tracking-wider text-ziks-muted">Max DD &amp; Loss Streak</div>
           <div class="text-lg font-bold text-[#f23645] mt-1">-${s.maxDdR.toFixed(2)}R</div>
-          <div class="text-[9px] text-ziks-muted mt-1">DD: <span class="text-[#f23645]">-${s.maxDdPct.toFixed(2)}%</span> · Ardışık Stop: <span class="text-white font-bold">${s.maxLossStreak}</span></div>
+          <div class="text-[9px] text-ziks-muted mt-1">DD: <span class="text-[#f23645]">-${s.maxDdPct.toFixed(2)}%</span> · Consec. Stops: <span class="text-white font-bold">${s.maxLossStreak}</span></div>
         </div>
       </div>
     `;
@@ -2265,16 +2274,16 @@
       <div class="chj-card p-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
           <div class="flex items-center gap-3">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-white">Brüt vs Net Equity Curve</h3>
+            <h3 class="text-xs font-bold uppercase tracking-wider text-white">Gross vs Net Equity Curve</h3>
             <div class="flex items-center gap-3 text-[10px] font-mono">
-              <span class="inline-flex items-center gap-1.5 text-[#699bff]"><span class="w-4 border-t-2 border-dashed border-[#699bff]"></span>Brüt (${fmtR(s.sumGrossR)})</span>
-              <span class="inline-flex items-center gap-1.5 text-[#089981]"><span class="w-4 border-t-2 border-[#089981]"></span>Net Maliyet Sonrası (${fmtR(s.sumNetR)})</span>
-              <span class="text-amber-300 hidden sm:inline">Sürtünme: -${s.sumFrictionR.toFixed(2)}R (${fmtUsd(-s.sumFrictionUsd, true)})</span>
+              <span class="inline-flex items-center gap-1.5 text-[#699bff]"><span class="w-4 border-t-2 border-dashed border-[#699bff]"></span>Gross (${fmtR(s.sumGrossR)})</span>
+              <span class="inline-flex items-center gap-1.5 text-[#089981]"><span class="w-4 border-t-2 border-[#089981]"></span>Net After Costs (${fmtR(s.sumNetR)})</span>
+              <span class="text-amber-300 hidden sm:inline">Friction: -${s.sumFrictionR.toFixed(2)}R (${fmtUsd(-s.sumFrictionUsd, true)})</span>
             </div>
           </div>
           <div class="inline-flex bg-[#0b0e14] border border-[#1e2433] rounded-[3px] p-0.5 font-mono text-[10px] chj-no-print">
-            <button type="button" data-eq-unit="R" class="chj-eq-unit-btn px-2 py-0.5 rounded-[2px] font-bold cursor-pointer ${jState.equityUnit === 'R' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">R Bazlı</button>
-            <button type="button" data-eq-unit="USD" class="chj-eq-unit-btn px-2 py-0.5 rounded-[2px] font-bold cursor-pointer ${jState.equityUnit === 'USD' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">$ Bakiye</button>
+            <button type="button" data-eq-unit="R" class="chj-eq-unit-btn px-2 py-0.5 rounded-[2px] font-bold cursor-pointer ${jState.equityUnit === 'R' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">R-Multiple</button>
+            <button type="button" data-eq-unit="USD" class="chj-eq-unit-btn px-2 py-0.5 rounded-[2px] font-bold cursor-pointer ${jState.equityUnit === 'USD' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">$ Balance</button>
           </div>
         </div>
         ${buildEquitySvg(s.equityPoints, jState.equityUnit)}
@@ -2288,7 +2297,7 @@
       <div class="chj-card p-3.5 h-full flex flex-col justify-between gap-3">
         <div>
           <div class="flex items-center justify-between mb-2.5">
-            <h3 class="text-xs font-bold uppercase tracking-wider text-white">Mermi Performans Analizi</h3>
+            <h3 class="text-xs font-bold uppercase tracking-wider text-white">Bullet Performance</h3>
             <span class="text-[9px] font-mono text-ziks-muted">Bullet 1 / 2 / 3 / Stack</span>
           </div>
 
@@ -2296,11 +2305,11 @@
             <table class="w-full text-left border-collapse font-mono text-[11px] tabular-nums">
               <thead>
                 <tr class="border-b border-[#1e2433] text-[9px] text-ziks-muted uppercase">
-                  <th class="py-1.5 pr-2">Mermi</th>
-                  <th class="py-1.5 px-1.5 text-right">İşlem</th>
+                  <th class="py-1.5 pr-2">Bullet</th>
+                  <th class="py-1.5 px-1.5 text-right">Trades</th>
                   <th class="py-1.5 px-1.5 text-right">WR%</th>
                   <th class="py-1.5 px-1.5 text-right">Net R</th>
-                  <th class="py-1.5 pl-1.5 text-right">Ort. EV</th>
+                  <th class="py-1.5 pl-1.5 text-right">Avg EV</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-[#1e2433]/60">
@@ -2329,7 +2338,7 @@
         </div>
 
         <div class="p-2.5 rounded-[3px] bg-[#0b0e14] border border-[#2962ff]/35 text-[11px] leading-snug">
-          <span class="font-mono text-[9px] font-bold uppercase text-[#699bff] mr-1.5">İÇGÖRÜ</span>
+          <span class="font-mono text-[9px] font-bold uppercase text-[#699bff] mr-1.5">INSIGHT</span>
           <span class="text-ziks-text">${esc(s.bulletInsight)}</span>
         </div>
       </div>
@@ -2342,12 +2351,12 @@
       <div class="chj-card p-3.5 h-full flex flex-col justify-between gap-2.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-xs font-bold uppercase tracking-wider text-white">MFE Sabit TP Simülatörü</h3>
-            <div class="text-[10px] text-ziks-muted">MFE R verisiyle sabit 2R–10R TP kuralı simülasyonu (maliyet düşülmüş Net R)</div>
+            <h3 class="text-xs font-bold uppercase tracking-wider text-white">MFE Fixed TP Simulator</h3>
+            <div class="text-[10px] text-ziks-muted">Fixed 2R–10R TP rule simulation from MFE R data (net after friction)</div>
           </div>
           <div class="inline-flex bg-[#0b0e14] border border-[#1e2433] rounded-[3px] p-0.5 font-mono text-[9px] chj-no-print">
-            <button type="button" data-mfe-mode="realized" class="chj-mfe-mode-btn px-2 py-1 rounded-[2px] font-bold cursor-pointer ${jState.mfeMissMode === 'realized' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">Kalanlar: Gerçekleşen R</button>
-            <button type="button" data-mfe-mode="stop" class="chj-mfe-mode-btn px-2 py-1 rounded-[2px] font-bold cursor-pointer ${jState.mfeMissMode === 'stop' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">Kalanlar: -1R Stop</button>
+            <button type="button" data-mfe-mode="realized" class="chj-mfe-mode-btn px-2 py-1 rounded-[2px] font-bold cursor-pointer ${jState.mfeMissMode === 'realized' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">Non-Hit: Keep Realized R</button>
+            <button type="button" data-mfe-mode="stop" class="chj-mfe-mode-btn px-2 py-1 rounded-[2px] font-bold cursor-pointer ${jState.mfeMissMode === 'stop' ? 'bg-[#2962ff] text-white' : 'text-ziks-muted hover:text-white'}">Non-Hit: Count as -1R</button>
           </div>
         </div>
 
@@ -2355,22 +2364,22 @@
           <table class="w-full text-left border-collapse font-mono text-[11px] tabular-nums">
             <thead>
               <tr class="border-b border-[#1e2433] text-[9px] text-ziks-muted uppercase">
-                <th class="py-1.5 pr-2">Sabit TP</th>
-                <th class="py-1.5 px-1.5 text-right">Hit</th>
+                <th class="py-1.5 pr-2">Fixed TP</th>
+                <th class="py-1.5 px-1.5 text-right">Hits</th>
                 <th class="py-1.5 px-1.5 text-right">WR%</th>
-                <th class="py-1.5 px-1.5 text-right">Toplam Net R</th>
+                <th class="py-1.5 px-1.5 text-right">Total Net R</th>
                 <th class="py-1.5 px-1.5 text-right">Net EV</th>
-                <th class="py-1.5 pl-1.5 text-right">Fark (Δ)</th>
+                <th class="py-1.5 pl-1.5 text-right">Delta (Δ)</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-[#1e2433]/60">
               <tr class="bg-[#0b0e14]/70">
-                <td class="py-1.5 pr-2 font-bold text-[#699bff]">Gerçekleşen</td>
+                <td class="py-1.5 pr-2 font-bold text-[#699bff]">Realized</td>
                 <td class="py-1.5 px-1.5 text-right text-ziks-muted">${s.wins}/${s.total}</td>
                 <td class="py-1.5 px-1.5 text-right text-ziks-text">${fmtPct(s.wrIncBe)}</td>
                 <td class="py-1.5 px-1.5 text-right font-bold ${s.sumNetR >= 0 ? 'text-[#089981]' : 'text-[#f23645]'}">${fmtR(s.sumNetR)}</td>
                 <td class="py-1.5 px-1.5 text-right text-ziks-text">${fmtR(s.evNetR)}</td>
-                <td class="py-1.5 pl-1.5 text-right text-ziks-muted">Baz</td>
+                <td class="py-1.5 pl-1.5 text-right text-ziks-muted">Base</td>
               </tr>
               ${s.mfeSims.map((row) => {
                 const isBest = s.bestMfeSim && s.bestMfeSim.targetR === row.targetR && s.total > 0;
@@ -2382,7 +2391,7 @@
                     <td class="py-1.5 pr-2">
                       <div class="flex items-center gap-1.5">
                         <span class="font-bold text-white">${row.targetR}R TP</span>
-                        ${isBest ? `<span class="px-1 py-0.2 rounded-[2px] bg-[#089981] text-white text-[8px] font-bold">EN İYİ</span>` : ''}
+                        ${isBest ? `<span class="px-1 py-0.2 rounded-[2px] bg-[#089981] text-white text-[8px] font-bold">BEST</span>` : ''}
                       </div>
                       <div class="w-24 h-1 bg-[#0b0e14] rounded-full overflow-hidden mt-0.5">
                         <div class="h-full ${row.netR >= 0 ? 'bg-[#089981]' : 'bg-[#f23645]'}" style="width:${s.total ? barW.toFixed(1) : 0}%"></div>
@@ -2411,12 +2420,12 @@
           <table class="w-full text-left border-collapse font-mono text-[11px] tabular-nums">
             <thead>
               <tr class="border-b border-[#1e2433] text-[9px] text-ziks-muted uppercase">
-                <th class="py-1 pr-2">Kategori</th>
-                <th class="py-1 px-1.5 text-right">İşlem</th>
+                <th class="py-1 pr-2">Category</th>
+                <th class="py-1 px-1.5 text-right">Trades</th>
                 <th class="py-1 px-1.5 text-right">WR%</th>
                 <th class="py-1 px-1.5 text-right">Net R</th>
                 <th class="py-1 px-1.5 text-right">EV</th>
-                <th class="py-1 pl-1.5 text-right">Ort. MFE</th>
+                <th class="py-1 pl-1.5 text-right">Avg MFE</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-[#1e2433]/60">
@@ -2443,9 +2452,9 @@
   function renderMatricesHtml(s) {
     return `
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        ${renderMatrixTableCard('Parite Performansı', s.bySymbol)}
-        ${renderMatrixTableCard('Seans Performansı', s.bySession)}
-        ${renderMatrixTableCard('MMB Aşaması Performansı', s.byMmb)}
+        ${renderMatrixTableCard('Symbol Performance', s.bySymbol)}
+        ${renderMatrixTableCard('Session Performance', s.bySession)}
+        ${renderMatrixTableCard('MMB Stage Performance', s.byMmb)}
       </div>
     `;
   }
@@ -2459,19 +2468,19 @@
         : 'bg-[#2962ff]/20 border-[#2962ff] text-[#699bff]';
 
     const reasonText = p.status === 'PASS'
-      ? `%${p.targetPct} hedefine ${p.targetReachedAt}. işlemde kural ihlali olmadan ulaşıldı.`
+      ? `Reached the ${p.targetPct}% profit target on trade #${p.targetReachedAt} with zero rule breaches.`
       : p.status === 'FAIL'
-        ? (p.breachedDailyAt ? `${p.breachedDailyAt}. işlemde Maks. Günlük DD (%${p.maxDailyPct}) aşıldı.` : `${p.breachedTotalAt}. işlemde Maks. Toplam DD (%${p.maxTotalPct}) aşıldı.`)
+        ? (p.breachedDailyAt ? `Breached Max Daily DD (${p.maxDailyPct}%) on trade #${p.breachedDailyAt}.` : `Breached Max Total DD (${p.maxTotalPct}%) on trade #${p.breachedTotalAt}.`)
         : (p.estTradesToTarget
-          ? `Henüz hedefe ulaşılmadı. Mevcut Net EV (${fmtR(s.evNetR)}) ile tahmini ~${p.estTradesToTarget} işlem gerekir.`
-          : 'Mevcut seri negatif/nötr Net EV üretiyor; kâr hedefi projeksiyonu oluşmadı.');
+          ? `Target not yet reached. At current Net EV (${fmtR(s.evNetR)}), estimated ~${p.estTradesToTarget} trades required.`
+          : 'Current sequence has negative or flat Net EV; unable to project trades to target.');
 
     return `
       <div class="chj-card p-3.5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="text-xs font-bold uppercase tracking-wider text-white">100k Prop Hesap Stres Simülatörü</h3>
-            <div class="text-[10px] text-ziks-muted">Gerçekleşen işlem dizisini seçili mermi riski ve prop DD kurallarıyla test eder</div>
+            <h3 class="text-xs font-bold uppercase tracking-wider text-white">Prop Account Stress Simulator</h3>
+            <div class="text-[10px] text-ziks-muted">Stress-tests your actual trade sequence against bullet risk and prop drawdown rules</div>
           </div>
           <span class="px-2.5 py-1 rounded-[3px] border font-mono text-xs font-extrabold ${statusBadge}">
             ${p.status}
@@ -2480,11 +2489,11 @@
 
         <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 font-mono chj-no-print">
           <div>
-            <span class="chj-label">Hesap Boyutu ($)</span>
+            <span class="chj-label">Account Size ($)</span>
             <input id="chj-prop-acc" type="number" step="10000" min="5000" value="${p.startBal}" class="chj-input tabular-nums" />
           </div>
           <div>
-            <span class="chj-label">Kâr Hedefi (%)</span>
+            <span class="chj-label">Profit Target (%)</span>
             <div class="flex gap-1">
               <input id="chj-prop-target" type="number" step="0.5" min="1" value="${p.targetPct}" class="chj-input tabular-nums" />
               <button type="button" data-ptarget="8" class="chj-prop-quick chj-chip">8%</button>
@@ -2492,15 +2501,15 @@
             </div>
           </div>
           <div>
-            <span class="chj-label">Max Günlük DD (%)</span>
+            <span class="chj-label">Max Daily DD (%)</span>
             <input id="chj-prop-ddd" type="number" step="0.5" min="1" value="${p.maxDailyPct}" class="chj-input tabular-nums" />
           </div>
           <div>
-            <span class="chj-label">Max Toplam DD (%)</span>
+            <span class="chj-label">Max Total DD (%)</span>
             <input id="chj-prop-tdd" type="number" step="0.5" min="1" value="${p.maxTotalPct}" class="chj-input tabular-nums" />
           </div>
           <div>
-            <span class="chj-label">Mermi Başı Risk (%)</span>
+            <span class="chj-label">Risk per Bullet (%)</span>
             <select id="chj-prop-risk" class="chj-input tabular-nums">
               ${[0.125, 0.2, 0.25, 0.375, 0.5, 1.0].map((r) => `<option value="${r}" ${Math.abs(p.riskPct - r) < 0.001 ? 'selected' : ''}>${r}% (${fmtUsd(p.startBal * r / 100, false)})</option>`).join('')}
             </select>
@@ -2509,19 +2518,19 @@
 
         <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 font-mono tabular-nums">
           <div class="p-2.5 rounded-[3px] bg-[#0b0e14] border border-[#1e2433]">
-            <div class="text-[9px] text-ziks-muted uppercase">%${p.targetPct} Hedefe Ulaşma</div>
-            <div class="text-sm font-bold text-white mt-0.5">${p.targetReachedAt ? `${p.targetReachedAt}. İşlem` : (p.estTradesToTarget ? `~${p.estTradesToTarget} İşlem (Tahm.)` : '—')}</div>
+            <div class="text-[9px] text-ziks-muted uppercase">Hit ${p.targetPct}% Target</div>
+            <div class="text-sm font-bold text-white mt-0.5">${p.targetReachedAt ? `Trade #${p.targetReachedAt}` : (p.estTradesToTarget ? `~${p.estTradesToTarget} Trades (Est.)` : '—')}</div>
           </div>
           <div class="p-2.5 rounded-[3px] bg-[#0b0e14] border border-[#1e2433]">
-            <div class="text-[9px] text-ziks-muted uppercase">En Kötü Toplam DD</div>
+            <div class="text-[9px] text-ziks-muted uppercase">Worst Total DD</div>
             <div class="text-sm font-bold ${p.worstTotalDdPct >= p.maxTotalPct ? 'text-[#f23645]' : 'text-amber-300'} mt-0.5">-${p.worstTotalDdPct.toFixed(2)}% (${fmtUsd(-p.worstTotalDdUsd, true)})</div>
           </div>
           <div class="p-2.5 rounded-[3px] bg-[#0b0e14] border border-[#1e2433]">
-            <div class="text-[9px] text-ziks-muted uppercase">En Kötü Günlük DD</div>
+            <div class="text-[9px] text-ziks-muted uppercase">Worst Daily DD</div>
             <div class="text-sm font-bold ${p.worstDailyDdPct >= p.maxDailyPct ? 'text-[#f23645]' : 'text-amber-300'} mt-0.5">-${p.worstDailyDdPct.toFixed(2)}% (${fmtUsd(-p.worstDailyDdUsd, true)})</div>
           </div>
           <div class="p-2.5 rounded-[3px] bg-[#0b0e14] border border-[#1e2433]">
-            <div class="text-[9px] text-ziks-muted uppercase">Simüle Nihai Bakiye</div>
+            <div class="text-[9px] text-ziks-muted uppercase">Simulated Ending Balance</div>
             <div class="text-sm font-bold ${p.finalReturnPct >= 0 ? 'text-[#089981]' : 'text-[#f23645]'} mt-0.5">${fmtUsd(p.balance, false)} (${fmtPct(p.finalReturnPct, 2, true)})</div>
           </div>
         </div>
@@ -2538,8 +2547,8 @@
     return `
       <div class="chj-card p-3.5">
         <div class="flex items-center justify-between mb-2">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-white">Son İşlemler (${preview.length} / ${enriched.length})</h3>
-          <button type="button" id="chj-goto-full-history" class="text-[10px] font-mono font-bold text-[#699bff] hover:underline cursor-pointer chj-no-print">Tüm Geçmişi Aç →</button>
+          <h3 class="text-xs font-bold uppercase tracking-wider text-white">Recent Trades (${preview.length} / ${enriched.length})</h3>
+          <button type="button" id="chj-goto-full-history" class="text-[10px] font-mono font-bold text-[#699bff] hover:underline cursor-pointer chj-no-print">Open Full History →</button>
         </div>
         ${buildTradesTableHtml(preview, false)}
       </div>
@@ -2564,8 +2573,8 @@
     return `
       <div class="chj-card p-3.5">
         <div class="flex items-center justify-between mb-2.5">
-          <h3 class="text-xs font-bold uppercase tracking-wider text-white">Tüm İşlem Geçmişi (${sorted.length} Kayıt)</h3>
-          <span class="text-[10px] font-mono text-ziks-muted">Görseli büyütmek için satıra tıklayın · Sütun başlıklarıyla sıralayın</span>
+          <h3 class="text-xs font-bold uppercase tracking-wider text-white">Full Trade History (${sorted.length} Trades)</h3>
+          <span class="text-[10px] font-mono text-ziks-muted">Click a row to inspect chart screenshot · Click column headers to sort</span>
         </div>
         ${buildTradesTableHtml(sorted, true)}
       </div>
@@ -2574,7 +2583,7 @@
 
   function buildTradesTableHtml(rows, sortable) {
     if (!rows.length) {
-      return `<div class="py-8 text-center text-xs font-mono text-ziks-muted">Bu filtrelere uyan işlem kaydı yok.</div>`;
+      return `<div class="py-8 text-center text-xs font-mono text-ziks-muted">No trades match the active filters.</div>`;
     }
     const sortArrow = (c) => (sortable && jState.historySort.col === c ? (jState.historySort.dir === 'desc' ? ' ↓' : ' ↑') : '');
     const thCls = (c) => sortable ? `cursor-pointer hover:text-white chj-sort-th` : '';
@@ -2585,19 +2594,19 @@
           <thead>
             <tr class="border-b border-[#1e2433] text-[9px] text-ziks-muted uppercase">
               <th class="py-1.5 pr-2">#</th>
-              <th class="py-1.5 px-1.5 ${thCls('date')}" data-sort="date">Tarih${sortArrow('date')}</th>
-              <th class="py-1.5 px-1.5">Mod</th>
-              <th class="py-1.5 px-1.5 ${thCls('symbol')}" data-sort="symbol">Parite${sortArrow('symbol')}</th>
-              <th class="py-1.5 px-1.5">Yön</th>
-              <th class="py-1.5 px-1.5">MMB / Mermi</th>
-              <th class="py-1.5 px-1.5">Seans</th>
-              <th class="py-1.5 px-1.5 text-right ${thCls('grossR')}" data-sort="grossR">Brüt R${sortArrow('grossR')}</th>
-              <th class="py-1.5 px-1.5 text-right ${thCls('frictionR')}" data-sort="frictionR">Maliyet${sortArrow('frictionR')}</th>
+              <th class="py-1.5 px-1.5 ${thCls('date')}" data-sort="date">Date${sortArrow('date')}</th>
+              <th class="py-1.5 px-1.5">Mode</th>
+              <th class="py-1.5 px-1.5 ${thCls('symbol')}" data-sort="symbol">Symbol${sortArrow('symbol')}</th>
+              <th class="py-1.5 px-1.5">Dir</th>
+              <th class="py-1.5 px-1.5">MMB / Bullet</th>
+              <th class="py-1.5 px-1.5">Session</th>
+              <th class="py-1.5 px-1.5 text-right ${thCls('grossR')}" data-sort="grossR">Gross R${sortArrow('grossR')}</th>
+              <th class="py-1.5 px-1.5 text-right ${thCls('frictionR')}" data-sort="frictionR">Friction${sortArrow('frictionR')}</th>
               <th class="py-1.5 px-1.5 text-right ${thCls('netR')}" data-sort="netR">Net R${sortArrow('netR')}</th>
               <th class="py-1.5 px-1.5 text-right ${thCls('mfeR')}" data-sort="mfeR">MFE${sortArrow('mfeR')}</th>
-              <th class="py-1.5 px-1.5">Görsel</th>
-              <th class="py-1.5 px-1.5">Not / Etiket</th>
-              <th class="py-1.5 pl-1.5 text-right chj-no-print">İşlem</th>
+              <th class="py-1.5 px-1.5">Chart</th>
+              <th class="py-1.5 px-1.5">Notes / Tags</th>
+              <th class="py-1.5 pl-1.5 text-right chj-no-print">Actions</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-[#1e2433]/60">
@@ -2629,8 +2638,8 @@
                     ${tagsHtml} <span class="text-ziks-muted">${esc(t.notes || '')}</span>
                   </td>
                   <td class="py-1.5 pl-1.5 text-right whitespace-nowrap chj-no-print">
-                    <button type="button" class="chj-row-edit px-1.5 py-0.5 rounded-[2px] bg-[#0b0e14] hover:bg-[#2962ff] border border-[#2a3246] text-[9px] text-ziks-text hover:text-white cursor-pointer mr-1" data-tid="${esc(t.id)}">Düzenle</button>
-                    <button type="button" class="chj-row-del px-1.5 py-0.5 rounded-[2px] bg-[#0b0e14] hover:bg-[#f23645] border border-[#2a3246] text-[9px] text-[#f23645] hover:text-white cursor-pointer" data-tid="${esc(t.id)}">Sil</button>
+                    <button type="button" class="chj-row-edit px-1.5 py-0.5 rounded-[2px] bg-[#0b0e14] hover:bg-[#2962ff] border border-[#2a3246] text-[9px] text-ziks-text hover:text-white cursor-pointer mr-1" data-tid="${esc(t.id)}">Edit</button>
+                    <button type="button" class="chj-row-del px-1.5 py-0.5 rounded-[2px] bg-[#0b0e14] hover:bg-[#f23645] border border-[#2a3246] text-[9px] text-[#f23645] hover:text-white cursor-pointer" data-tid="${esc(t.id)}">Delete</button>
                   </td>
                 </tr>
               `;
@@ -2652,21 +2661,21 @@
         <div class="chj-card p-4 space-y-3">
           <div class="flex items-center justify-between">
             <div>
-              <h3 class="text-xs font-bold uppercase tracking-wider text-white">Genel Hesap &amp; Sürtünme Ayarları</h3>
-              <div class="text-[10px] text-ziks-muted">Tüm Net R ve Net $ hesaplamaları bu maliyet profillerini kullanır.</div>
+              <h3 class="text-xs font-bold uppercase tracking-wider text-white">Account &amp; Friction Cost Settings</h3>
+              <div class="text-[10px] text-ziks-muted">All Net R and Net $ analytics use these instrument cost profiles.</div>
             </div>
-            <button type="button" id="chj-set-reset" class="px-2.5 py-1 rounded-[3px] bg-[#0b0e14] hover:bg-[#f23645]/20 border border-[#2a3246] text-[10px] font-mono text-ziks-muted hover:text-[#f23645] cursor-pointer">Varsayılana Sıfırla</button>
+            <button type="button" id="chj-set-reset" class="px-2.5 py-1 rounded-[3px] bg-[#0b0e14] hover:bg-[#f23645]/20 border border-[#2a3246] text-[10px] font-mono text-ziks-muted hover:text-[#f23645] cursor-pointer">Reset to Defaults</button>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
             <div>
-              <span class="chj-label">Baz Hesap Boyutu ($)</span>
+              <span class="chj-label">Base Account Size ($)</span>
               <input id="chj-set-acc" type="number" step="5000" min="1000" value="${s.accountSize}" class="chj-input tabular-nums" />
             </div>
             <div class="flex items-center pt-4">
               <label class="inline-flex items-center gap-2 text-xs text-ziks-text cursor-pointer">
                 <input id="chj-set-fallback-stop" type="checkbox" ${s.useDefaultStopFallback ? 'checked' : ''} class="accent-[#2962ff] cursor-pointer" />
-                <span>Stop mesafesi boş bırakılırsa profilin varsayılan stop mesafesiyle maliyet tahmin et</span>
+                <span>Estimate friction using profile default stop when stop distance is omitted</span>
               </label>
             </div>
           </div>
@@ -2675,16 +2684,16 @@
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           ${keys.map((k) => {
             const p = s.profiles[k];
-            const commLabel = p.commissionType === 'pct_notional' ? 'Komisyon (% gidiş-dönüş)' : 'Komisyon ($ / lot)';
+            const commLabel = p.commissionType === 'pct_notional' ? 'Commission (% round-trip)' : 'Commission ($ / lot)';
             const commVal = p.commissionType === 'pct_notional' ? p.commissionPct : p.commissionPerLot;
             const swapLabel = p.swapType === 'points_per_lot'
-              ? 'Gece Swap (puan / lot)'
-              : (p.swapType === 'pct_notional_daily' ? 'Günlük Fonlama (% notional)' : 'Gece Swap ($ / lot)');
+              ? 'Overnight Swap (pts / lot)'
+              : (p.swapType === 'pct_notional_daily' ? 'Daily Funding (% notional)' : 'Overnight Swap ($ / lot)');
             return `
               <div class="chj-card p-3.5 space-y-2.5 font-mono" data-prof-key="${k}">
                 <div class="flex items-center justify-between border-b border-[#1e2433] pb-1.5">
                   <span class="text-xs font-bold text-white">${esc(p.label)}</span>
-                  <span class="text-[9px] text-[#699bff]">1 Lot = ${p.contractSize} birim</span>
+                  <span class="text-[9px] text-[#699bff]">1 Lot = ${p.contractSize} units</span>
                 </div>
                 <div class="grid grid-cols-2 gap-2">
                   <div>
@@ -2692,7 +2701,7 @@
                     <input data-pf="comm" type="number" step="any" value="${commVal}" class="chj-input tabular-nums" />
                   </div>
                   <div>
-                    <span class="chj-label">Varsayılan Spread ($ / pt)</span>
+                    <span class="chj-label">Default Spread ($ / pt)</span>
                     <input data-pf="spread" type="number" step="any" value="${p.spread}" class="chj-input tabular-nums" />
                   </div>
                   <div>
@@ -2700,7 +2709,7 @@
                     <input data-pf="swap" type="number" step="any" value="${p.swapValue}" class="chj-input tabular-nums" />
                   </div>
                   <div>
-                    <span class="chj-label">Varsayılan Stop ($ / pt)</span>
+                    <span class="chj-label">Default Stop ($ / pt)</span>
                     <input data-pf="defaultStop" type="number" step="any" value="${p.defaultStop}" class="chj-input tabular-nums" />
                   </div>
                 </div>
@@ -2710,7 +2719,7 @@
         </div>
 
         <div class="flex justify-end">
-          <button type="button" id="chj-set-save" class="px-4 py-2 rounded-[3px] bg-[#089981] hover:bg-[#07826d] text-white font-mono text-xs font-bold cursor-pointer shadow">Maliyet Profillerini Kaydet</button>
+          <button type="button" id="chj-set-save" class="px-4 py-2 rounded-[3px] bg-[#089981] hover:bg-[#07826d] text-white font-mono text-xs font-bold cursor-pointer shadow">Save Cost Profiles</button>
         </div>
       </div>
     `;
@@ -2741,7 +2750,7 @@
       jState.propSim.accountSize = next.accountSize;
       await idbPutMeta(`settings_${jState.uid}`, next);
       syncBackupWithServer('saveSettings');
-      notify('Maliyet profilleri kaydedildi ve tüm Net R hesaplamaları güncellendi.', 'success');
+      notify('Cost profiles saved and Net R metrics updated.', 'success');
     });
 
     document.getElementById('chj-set-reset')?.addEventListener('click', async () => {
@@ -2749,7 +2758,7 @@
       await idbPutMeta(`settings_${jState.uid}`, jState.settings);
       syncBackupWithServer('saveSettings');
       renderReportDashboard();
-      notify('Maliyet profilleri varsayılana sıfırlandı.', 'info');
+      notify('Cost profiles reset to defaults.', 'info');
     });
   }
 
@@ -2770,23 +2779,23 @@
       <div class="lg:col-span-8 bg-[#0b0e14] border border-[#1e2433] rounded-[3px] flex items-center justify-center min-h-[260px] p-2">
         ${trade.imageDataUrl
           ? `<img src="${trade.imageDataUrl}" alt="Trade Screenshot" class="max-w-full max-h-[76vh] object-contain rounded-[2px]" />`
-          : `<div class="text-xs font-mono text-ziks-muted">Bu işlem için ekran görüntüsü eklenmemiş.</div>`}
+          : `<div class="text-xs font-mono text-ziks-muted">No chart screenshot attached to this trade.</div>`}
       </div>
       <div class="lg:col-span-4 space-y-2.5 font-mono text-[11px] tabular-nums">
         <div class="p-3 rounded-[3px] bg-[#0b0e14] border border-[#1e2433] space-y-1.5">
-          <div class="flex justify-between"><span class="text-ziks-muted">Mod / Seans:</span><span class="text-white font-bold">${esc(trade.mode)} · ${esc(trade.session)}</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">Zaman Dilimi:</span><span class="text-[#699bff]">${esc(trade.tfStack || '—')}</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">MMB / Mermi:</span><span class="text-white">${esc(trade.mmbStage)} · ${esc(trade.bulletType)}</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">Risk / Lot:</span><span class="text-white">${trade.riskPct}% (${fmtUsd(m.riskUsd, false)}) · ${m.lots.toFixed(2)} lot</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">Stop / Fiyat:</span><span class="text-white">${trade.stopDistance || (m.stopDistance + ' (vars)')} · ${trade.entryPrice || '—'}</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">Mode / Session:</span><span class="text-white font-bold">${esc(trade.mode)} · ${esc(trade.session)}</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">E-V-C Sequence:</span><span class="text-[#699bff]">${esc(trade.tfStack || '—')}</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">MMB / Bullet:</span><span class="text-white">${esc(trade.mmbStage)} · ${esc(trade.bulletType)}</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">Risk / Size:</span><span class="text-white">${trade.riskPct}% (${fmtUsd(m.riskUsd, false)}) · ${m.lots.toFixed(2)} lot</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">Stop / Entry:</span><span class="text-white">${trade.stopDistance || (m.stopDistance + ' (est.)')} · ${trade.entryPrice || '—'}</span></div>
         </div>
 
         <div class="p-3 rounded-[3px] bg-[#0b0e14] border border-[#1e2433] space-y-1.5">
-          <div class="flex justify-between"><span class="text-ziks-muted">Brüt R / $:</span><span class="text-[#699bff] font-bold">${fmtR(m.grossR)} (${fmtUsd(m.grossUsd)})</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">Komisyon + Spread:</span><span class="text-amber-300">-${fmtUsd(m.commissionUsd + m.spreadCostUsd, false)}</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">Swap (${m.effectiveNights}g):</span><span class="text-amber-300">-${fmtUsd(m.swapCostUsd, false)}</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">Gross R / $:</span><span class="text-[#699bff] font-bold">${fmtR(m.grossR)} (${fmtUsd(m.grossUsd)})</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">Commission + Spread:</span><span class="text-amber-300">-${fmtUsd(m.commissionUsd + m.spreadCostUsd, false)}</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">Swap (${m.effectiveNights}n):</span><span class="text-amber-300">-${fmtUsd(m.swapCostUsd, false)}</span></div>
           <div class="flex justify-between border-t border-[#1e2433] pt-1.5"><span class="text-white font-bold">Net R / $:</span><span class="font-bold ${m.netR >= 0 ? 'text-[#089981]' : 'text-[#f23645]'}">${fmtR(m.netR)} (${fmtUsd(m.netUsd)})</span></div>
-          <div class="flex justify-between"><span class="text-ziks-muted">MFE (Maks. R):</span><span class="text-[#34d399] font-bold">${m.mfeR.toFixed(2)}R</span></div>
+          <div class="flex justify-between"><span class="text-ziks-muted">MFE (Max R):</span><span class="text-[#34d399] font-bold">${m.mfeR.toFixed(2)}R</span></div>
         </div>
 
         ${(trade.tags && trade.tags.length) ? `
@@ -2796,7 +2805,7 @@
         ` : ''}
 
         <div class="p-3 rounded-[3px] bg-[#0b0e14] border border-[#1e2433] font-sans text-xs text-ziks-text whitespace-pre-wrap min-h-[70px]">
-          ${esc(trade.notes || 'Not eklenmemiş.')}
+          ${esc(trade.notes || 'No notes added.')}
         </div>
       </div>
     `;
@@ -2886,9 +2895,9 @@
         const t = jState.trades.find((x) => x.id === id);
         if (!t) return;
         const ok = await confirmAction({
-          title: 'İşlemi Sil',
-          desc: `${canonicalSymbol(t.symbol)} (${formatDisplayDate(t.date)}) kaydını kalıcı olarak silmek istiyor musunuz?`,
-          confirmText: 'Sil',
+          title: 'Delete Trade',
+          desc: `Permanently delete ${canonicalSymbol(t.symbol)} (${formatDisplayDate(t.date)})?`,
+          confirmText: 'Delete',
           danger: true
         });
         if (!ok) return;
@@ -2897,7 +2906,7 @@
         syncBackupWithServer('deleteTrade', id);
         updateHeaderBadge();
         renderReportDashboard();
-        notify('İşlem kaydı silindi.', 'info');
+        notify('Trade deleted.', 'info');
       });
     });
   }
@@ -2932,7 +2941,7 @@
       new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
       `chawies-journal-backup-${dateTag}.json`
     );
-    notify(`${jState.trades.length} işlem JSON olarak dışa aktarıldı.`, 'success');
+    notify(`Exported ${jState.trades.length} trades to JSON backup.`, 'success');
   }
 
   async function importJsonBackup(file) {
@@ -2942,7 +2951,7 @@
       const parsed = JSON.parse(text);
       const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.trades) ? parsed.trades : null);
       if (!list) {
-        notify('Geçersiz JSON yedek dosyası.', 'error');
+        notify('Invalid JSON backup file.', 'error');
         return;
       }
 
@@ -2977,16 +2986,16 @@
       updateHeaderBadge();
       populateFilterSymbols();
       renderReportDashboard();
-      notify(`${toSave.length} işlem başarıyla geri yüklendi.`, 'success');
+      notify(`Restored ${toSave.length} trades from JSON backup.`, 'success');
     } catch (err) {
-      notify(`JSON içe aktarma hatası: ${err?.message || err}`, 'error');
+      notify(`JSON import error: ${err?.message || err}`, 'error');
     }
   }
 
   function exportCsvReport() {
     const filtered = sortTradesChrono(getFilteredTrades());
     if (!filtered.length) {
-      notify('Dışa aktarılacak işlem yok.', 'warn');
+      notify('No trades to export.', 'warn');
       return;
     }
     const headers = [
@@ -3035,7 +3044,7 @@
       new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' }),
       `chawies-journal-${dateTag}.csv`
     );
-    notify(`${filtered.length} işlem CSV olarak dışa aktarıldı.`, 'success');
+    notify(`Exported ${filtered.length} trades to CSV.`, 'success');
   }
 
   function bindReportEvents() {

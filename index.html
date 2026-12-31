@@ -692,7 +692,7 @@
           type="button"
           id="journal-quick-open-btn"
           onclick="window.ChawiesJournal && window.ChawiesJournal.openQuickEntry()"
-          title="Hızlı Trade Journal Kaydı (Alt+J)"
+          title="Quick Trade Journal Entry (Alt+J)"
           class="h-[24px] px-2 rounded-[3px] bg-[#089981]/20 hover:bg-[#089981] border border-[#089981]/45 text-[#34d399] hover:text-white text-[10px] font-mono font-bold flex items-center gap-1 transition whitespace-nowrap cursor-pointer"
         >
           <span>+ Journal</span>
@@ -702,7 +702,7 @@
           type="button"
           id="journal-report-open-btn"
           onclick="window.ChawiesJournal && window.ChawiesJournal.openReport()"
-          title="300+ İşlem Analiz &amp; Rapor Dashboard"
+          title="300+ Trade Analytics &amp; Report Dashboard"
           class="h-[24px] px-2 rounded-[3px] bg-ziks-bg hover:bg-ziks-hover border border-[#2a3246] hover:border-[#2962ff] text-ziks-text hover:text-white text-[10px] font-mono font-bold flex items-center gap-1.5 transition whitespace-nowrap cursor-pointer"
         >
           <span>Report</span>
@@ -3107,7 +3107,7 @@
               <button
                 type="button"
                 onclick="window.ChawiesJournal && window.ChawiesJournal.openQuickForPane(${idx}, event)"
-                title="Bu grafikteki pariteyi Journal'a ekle"
+                title="Log chart symbol to Journal"
                 class="px-1 py-0.2 rounded-[2px] bg-[#089981]/15 hover:bg-[#089981] border border-[#089981]/40 text-[#34d399] hover:text-white font-mono text-[9px] font-bold transition cursor-pointer"
               >+J</button>
               <span id="pane-active-dot-${idx}" class="hidden w-1.5 h-1.5 rounded-full bg-[#2962ff]"></span>
@@ -3703,7 +3703,7 @@
               <button
                 type="button"
                 onclick="window.ChawiesJournal && window.ChawiesJournal.openQuickForSymbol('${sym}', event)"
-                title="Journal'a Ekle"
+                title="Log to Journal"
                 class="hidden group-hover:inline-flex items-center justify-center px-1 h-4 rounded-[2px] bg-[#089981]/20 hover:bg-[#089981] text-[#34d399] hover:text-white font-mono text-[9px] font-bold cursor-pointer"
               >+J</button>
               <button
@@ -5265,7 +5265,7 @@
                   <button
                     type="button"
                     onclick="window.ChawiesJournal && window.ChawiesJournal.openQuickForSymbol('${row.symbol}', event)"
-                    title="Journal'a Ekle"
+                    title="Log to Journal"
                     class="opacity-0 group-hover:opacity-100 px-1 py-0.2 rounded-[2px] bg-[#089981]/20 hover:bg-[#089981] border border-[#089981]/40 text-[#34d399] hover:text-white font-mono text-[9px] font-bold transition cursor-pointer"
                   >+J</button>
                   ${isCustom ? `
